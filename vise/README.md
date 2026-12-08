@@ -35,10 +35,13 @@ game window isn't focused.
 
 ## Modes
 
-- `mode=hotkey` (default): the toggle turns Custom on and off. While it's on, the car's own
-  radio is muted with `AUDIO::_SET_ENTITY_RADIO_VOLUME`.
-- `mode=radio_off`: no toggle. Custom plays whenever the radio wheel is set to **OFF**, so the
-  wheel's OFF slot works as the Custom station.
+- `mode=wheel` (default): adds a **Custom** station to the radio wheel the first time you get
+  in a vehicle. Pick it on the wheel to hear your music; pick any other station to go back.
+  The toggle key/button still works too. If the injection fails 5 times, the plugin falls back to the toggle.
+- `mode=hotkey`: no wheel entry. Use the toggle; the car radio is muted while Custom is on.
+- `mode=radio_off`: Custom plays whenever the radio wheel is set to OFF.
+
+Custom pauses when you pause the game, get out of the vehicle, or alt-tab.
 
 ## How this differs from the PS5 version
 

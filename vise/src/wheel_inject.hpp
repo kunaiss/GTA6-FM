@@ -1,0 +1,17 @@
+#pragma once
+
+#include "radio_engine.hpp"
+
+#include <cstdint>
+
+namespace fm {
+
+inline constexpr uint32_t kCustomHash = 0xF60CF1EAu;   // joaat("VIP_RADIO_CUSTOM"), same as PS5
+
+// Adds the Custom station to the radio wheel (no-op if it is already there). Logs every step.
+bool wheel_inject(LogFn log);
+bool wheel_custom_on_wheel();
+bool wheel_custom_is_current();
+uintptr_t wheel_clone();
+
+} // namespace fm

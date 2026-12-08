@@ -15,6 +15,9 @@ struct ProbeInput {
     std::vector<uint32_t> hashes;        // AUDIO::GET_RADIO_STATION_NAME(0..unlocked-1)
 };
 
+// Game image base (found by signature), or nullptr.
+uint8_t* find_game_base();
+
 // Read-only: logs where the PS5 radio-wheel fields live in the PC build.
 void run_wheel_probe(const ProbeInput& in, LogFn log);
 

@@ -527,6 +527,8 @@ void RadioEngine::prev_track()
     station_gen_++;
 }
 
+void RadioEngine::heartbeat() { hb_ms_ = GetTickCount64(); }
+
 void RadioEngine::change_volume(int d) { volume_ = std::clamp(volume_.load() + d, 0, 100); }
 
 std::wstring RadioEngine::station_name(int i) const
@@ -563,7 +565,7 @@ void RadioEngine::worker()
     while (!quit_) {
         if (stations_.empty()) { Sleep(200); continue; }
 
-        if (!playing_) {
+        if (!playing_ || GetTickCount64() - hb_ms_.load() > 300) {
             if (was_playing) { out.pause(); paused_since = std::chrono::steady_clock::now(); was_playing = false; }
             // Live streams can't really pause: drop the connection after 3 s and reconnect on resume.
             if (src && src_station >= 0 && !stations_[src_station].url.empty() &&

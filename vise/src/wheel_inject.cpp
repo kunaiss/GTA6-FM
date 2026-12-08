@@ -1,0 +1,230 @@
+// wheel_inject.cpp  --  put a "Custom" station on the radio wheel (PC / Xbox build 1.0.2.1).
+//
+// Port of GTA6-FM's PS5 game_add_custom() + game_ui_entry() (src/player/game.c), with offsets
+// confirmed by the wheel probe on the user's PC build:
+//
+//                         PS5 (PPSA38500)   PC 1.0.2.1   probe evidence
+//   radio object ptr      eboot+0xDCEC6C0   +0x0AB5CDF8  object found, list/counts valid
+//   UI table / count      +0x008 / +0x010   same         24 entries, fd094486 + 914c61b6 present
+//   station list          +0x040            same         22 wheel stations in order
+//   total count           +0x840            same         141
+//   wheel count           +0x964            same         22
+//   list-changed flag     +0x978            +0x978?      (byte written, see below)
+//   current station       +0xF68            +0xF60       current-station pointer
+//   station asset ptr     +0x368            +0x360       hashes resolve at +0x360
+//   station self-ptrs     0/18/198/270      0/18/190/268
+//
+// The clone lives in memory this plugin allocates (PS5 had to borrow an unused BSS page).
+// Instead of the PS5's field-by-field reset (its offsets before +0x190 are not known on PC yet),
+// the template station is copied whole, its self-pointers are rebased, and the cloned asset
+// gets the Custom hash with its track lists cleared, so the game has nothing to play on it.
+
+#include "wheel_inject.hpp"
+#include "wheel_probe.hpp"
+
+#include <windows.h>
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace fm {
+namespace {
+
+constexpr uintptr_t kRadioPtrRva = 0x0AB5CDF8;
+constexpr uint32_t O_TAB = 0x8, O_TAB_CNT = 0x10, O_LIST = 0x40, O_COUNT = 0x840, O_WHEEL = 0x964;
+constexpr uint32_t O_CHANGE = 0x978, O_CUR = 0xF60;
+constexpr uint32_t ST_SIZE = 0x668;     // PS5 0x670, minus the 8-byte shift seen on PC
+constexpr uint32_t ST_ASSET = 0x360;
+constexpr uint32_t AS_OFF = 0x700, AS_MAX = 0x400;
+constexpr uint32_t UI_SLOT = 0xFD094486u;    // name/icon entry the PS5 mod borrows
+constexpr uint32_t ICON_DONOR = 0x914C61B6u;
+
+uintptr_t g_obj = 0;
+uint8_t* g_clone = nullptr;   // 0x1000 bytes: station at +0, asset at +0x700
+bool g_built = false;
+
+bool rd(uintptr_t a, void* out, size_t n)
+{
+    if (a < 0x10000) return false;
+    __try { memcpy(out, reinterpret_cast<const void*>(a), n); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool wr(uintptr_t a, const void* in, size_t n)
+{
+    if (a < 0x10000) return false;
+    __try { memcpy(reinterpret_cast<void*>(a), in, n); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+uint64_t rq(uintptr_t a) { uint64_t v = 0; rd(a, &v, 8); return v; }
+uint32_t rd32(uintptr_t a) { uint32_t v = 0; rd(a, &v, 4); return v; }
+
+uint32_t station_hash(uintptr_t s)
+{
+    const uint64_t a = rq(s + ST_ASSET);
+    return a ? rd32(a + 8) : 0;
+}
+
+void hexdump(LogFn L, const char* tag, uintptr_t a, size_t n)
+{
+    for (size_t off = 0; off < n; off += 32) {
+        uint8_t b[32] = {};
+        rd(a + off, b, 32);
+        char line[128];
+        int k = snprintf(line, sizeof line, "%s +%03zX:", tag, off);
+        for (int i = 0; i < 32; ++i) k += snprintf(line + k, sizeof line - k, i % 8 ? "%02x" : " %02x", b[i]);
+        L("%s", line);
+    }
+}
+
+bool find_object(LogFn L)
+{
+    uint8_t* base = find_game_base();
+    if (!base) { L("wheel: game image not found"); return false; }
+    g_obj = (uintptr_t)rq((uintptr_t)base + kRadioPtrRva);
+    if (!g_obj) { L("wheel: radio object not created yet"); return false; }
+    return true;
+}
+
+// PS5 game_ui_entry(): make the wheel show a name/icon for the Custom hash by re-labelling the
+// fd094486 entry (a station that is never on the wheel) and giving it the donor icon.
+void ui_entry(LogFn L, uint32_t wheel)
+{
+    const uintptr_t tab = (uintptr_t)rq(g_obj + O_TAB);
+    uint16_t cnt = 0;
+    rd(g_obj + O_TAB_CNT, &cnt, 2);
+    if (!tab || !cnt || cnt > 64) { L("wheel: ui table not as expected (%u)", cnt); return; }
+    for (uint32_t i = 0; i < wheel; ++i)
+        if (station_hash((uintptr_t)rq(g_obj + O_LIST + 8ull * i)) == UI_SLOT) {
+            L("wheel: fd094486 is on the wheel, leaving ui table alone");
+            return;
+        }
+    uint64_t donor_icon = 0;
+    for (uint16_t i = 0; i < cnt; ++i)
+        if (rd32(tab + i * 0x18u) == ICON_DONOR) { donor_icon = rq(tab + i * 0x18u + 8); break; }
+    for (uint32_t i = 0; i < wheel && donor_icon; ++i)
+        if (station_hash((uintptr_t)rq(g_obj + O_LIST + 8ull * i)) == ICON_DONOR) donor_icon = 0;
+
+    for (uint16_t i = 0; i < cnt; ++i)
+        if (rd32(tab + i * 0x18u) == kCustomHash) { L("wheel: ui entry already present (%u)", i); return; }
+    for (uint16_t i = 0; i < cnt; ++i) {
+        if (rd32(tab + i * 0x18u) != UI_SLOT) continue;
+        const uint32_t ne[2] = {kCustomHash, UI_SLOT};
+        bool ok = wr(tab + i * 0x18u, ne, 8);
+        if (donor_icon) ok = wr(tab + i * 0x18u + 8, &donor_icon, 8) && ok;
+        L("wheel: ui entry %u relabelled for Custom (icon %s) %s", i, donor_icon ? "donor" : "unchanged",
+          ok ? "ok" : "FAILED");
+        return;
+    }
+    L("wheel: fd094486 ui entry not found");
+}
+
+bool build_clone(LogFn L, uintptr_t tpl)
+{
+    if (!g_clone) {
+        g_clone = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!g_clone) { L("wheel: VirtualAlloc failed"); return false; }
+    }
+    memset(g_clone, 0, 0x1000);
+    if (!rd(tpl, g_clone, ST_SIZE)) { L("wheel: template unreadable"); return false; }
+
+    // Rebase pointers that point inside the template onto the clone.
+    const uintptr_t c = (uintptr_t)g_clone;
+    int rebased = 0;
+    for (uint32_t k = 0; k + 8 <= ST_SIZE; k += 8) {
+        uint64_t v;
+        memcpy(&v, g_clone + k, 8);
+        if (v >= tpl && v < tpl + ST_SIZE) { v = c + (v - tpl); memcpy(g_clone + k, &v, 8); ++rebased; }
+    }
+
+    // Asset (RadioStationSettings): copy, give it the Custom hash, drop its track lists (PS5 logic).
+    const uintptr_t asset = (uintptr_t)rq(tpl + ST_ASSET);
+    uint8_t as[AS_MAX] = {};
+    if (!asset || !rd(asset, as, AS_MAX)) { L("wheel: template asset unreadable"); return false; }
+    uint32_t alen = AS_MAX;
+    for (uint32_t k = 12; k + 5 <= AS_MAX; ++k)
+        if (as[k] == 0x10 && as[k + 2] == 0xa0 && as[k + 3] == 0xaa && as[k + 4] == 0xaa) { alen = k; break; }
+    hexdump(L, "wheel: tpl-asset", asset, alen < 0x80 ? alen : 0x80);
+    memcpy(as + 8, &kCustomHash, 4);
+    if (alen > 0x48) { memset(as + 0x3c, 0, 4); memset(as + 0x40, 0, alen - 0x40); }
+    memset(as + 0x38, 0, 4);
+    memcpy(g_clone + AS_OFF, as, alen);
+    const uint64_t ca = c + AS_OFF;
+    memcpy(g_clone + ST_ASSET, &ca, 8);
+
+    L("wheel: clone %p from template %llx (%d self-pointers rebased, asset %u bytes)", g_clone,
+      (unsigned long long)tpl, rebased, alen);
+    g_built = true;
+    return true;
+}
+
+} // namespace
+
+uintptr_t wheel_clone() { return g_built ? (uintptr_t)g_clone : 0; }
+
+bool wheel_custom_on_wheel()
+{
+    if (!g_obj || !g_built) return false;
+    const uint32_t wheel = rd32(g_obj + O_WHEEL);
+    if (wheel == 0 || wheel > 64) return false;
+    for (uint32_t i = 0; i < wheel; ++i)
+        if ((uintptr_t)rq(g_obj + O_LIST + 8ull * i) == (uintptr_t)g_clone) return true;
+    return false;
+}
+
+bool wheel_custom_is_current()
+{
+    return g_obj && g_built && (uintptr_t)rq(g_obj + O_CUR) == (uintptr_t)g_clone;
+}
+
+bool wheel_inject(LogFn L)
+{
+    if (!find_object(L)) return false;
+    if (wheel_custom_on_wheel()) return true;
+
+    const uint32_t count = rd32(g_obj + O_COUNT), wheel = rd32(g_obj + O_WHEEL);
+    L("wheel: obj %llx count %u wheel %u", (unsigned long long)g_obj, count, wheel);
+    if (count < 100 || count > 250 || wheel < 10 || wheel > 40) {
+        L("wheel: unexpected count/wheel, not touching anything");
+        return false;
+    }
+    uint64_t list[256] = {};
+    if (!rd(g_obj + O_LIST, list, 8ull * (count + 1))) { L("wheel: list unreadable"); return false; }
+
+    // Already in the list beyond the wheel (e.g. game rebuilt the wheel)? Then treat as fresh.
+    if (!g_built) {
+        const uintptr_t cur = (uintptr_t)rq(g_obj + O_CUR);
+        uintptr_t tpl = 0;
+        for (uint32_t i = 1; i < wheel && !tpl; ++i) {
+            const uintptr_t s = (uintptr_t)list[i];
+            if (!s || s == cur) continue;
+            if (rq(s) == s && rq(s + 0x18) == s + 0x20 && rq(s + 0x190) == s + 0x198 && rq(s + 0x268) == s + 0x270)
+                tpl = s;
+        }
+        if (!tpl) { L("wheel: no idle wheel station matched the template layout"); return false; }
+        hexdump(L, "wheel: tpl", tpl, ST_SIZE);
+        if (!build_clone(L, tpl)) return false;
+    }
+
+    for (uint32_t i = 0; i < count; ++i)
+        if ((uintptr_t)list[i] == (uintptr_t)g_clone) {
+            L("wheel: Custom is in the station list at %u but off the wheel (%u); not re-adding", i, wheel);
+            return false;
+        }
+
+    // PS5 insert: move list[wheel] to the end, put the clone at list[wheel], bump both counts.
+    const uint64_t clone = (uint64_t)(uintptr_t)g_clone;
+    const uint32_t c1 = count + 1, w1 = wheel + 1;
+    bool ok = wr(g_obj + O_LIST + 8ull * count, &list[wheel], 8);
+    ok = ok && wr(g_obj + O_COUNT, &c1, 4);
+    ok = ok && wr(g_obj + O_LIST + 8ull * wheel, &clone, 8);
+    ok = ok && wr(g_obj + O_WHEEL, &w1, 4);
+    const uint8_t one = 1;
+    ok = ok && wr(g_obj + O_CHANGE, &one, 1);
+    if (!ok) { L("wheel: list write failed"); return false; }
+    L("wheel: Custom added to the wheel at slot %u (wheel now %u, total %u)", wheel, w1, c1);
+    ui_entry(L, w1);
+    return true;
+}
+
+} // namespace fm

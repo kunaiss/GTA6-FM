@@ -68,12 +68,14 @@ uint8_t* scan_region(const uint8_t* base, size_t size)
     return nullptr;
 }
 
-uint8_t* find_base()
+} // namespace
+
+uint8_t* find_game_base()
 {
     if (g_base) return g_base;
     HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       reinterpret_cast<LPCWSTR>(&find_base), &self);
+                       reinterpret_cast<LPCWSTR>(&find_game_base), &self);
     const uint8_t* self_lo = reinterpret_cast<const uint8_t*>(self);
     const uint8_t* self_hi = self_lo;
     if (self) {
@@ -100,6 +102,8 @@ uint8_t* find_base()
     }
     return nullptr;
 }
+
+namespace {
 
 struct Known {
     const std::vector<uint32_t>* hashes;
@@ -146,7 +150,7 @@ void run_wheel_probe(const ProbeInput& in, LogFn L)
     if (!in.cur_hash)
         L("probe: WARNING radio is OFF; tune the car radio to a real station and probe again for best results");
 
-    uint8_t* base = find_base();
+    uint8_t* base = find_game_base();
     if (!base) { L("probe: could not find the game image (anchor signature missing)"); return; }
     L("probe: game image base %p", static_cast<void*>(base));
 

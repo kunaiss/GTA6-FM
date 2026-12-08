@@ -20,6 +20,7 @@
 
 #include "radio_engine.hpp"
 #include "wheel_probe.hpp"
+#include "wheel_inject.hpp"
 
 #include <vise_game.hpp>
 
@@ -75,6 +76,7 @@ void flush_log_to_host()
 // ---- config ------------------------------------------------------------------------------
 struct Config {
     bool radio_off_mode = false;     // mode=radio_off
+    bool wheel_mode = true;          // mode=wheel: Custom station on the radio wheel
     bool mute_game_radio = true;
     bool shuffle = true;
     int  volume = 35;
@@ -95,10 +97,11 @@ struct Config {
 const char kDefaultIni[] =
     "; GTA6-FM for VISE - settings\n"
     ";\n"
+    "; mode = wheel      adds a Custom station to the radio wheel (the toggle key also works)\n"
     "; mode = hotkey     press the toggle key/button in a vehicle to switch the Custom radio on/off\n"
     "; mode = radio_off  Custom plays whenever the game radio is set to OFF on the radio wheel\n"
-    "mode=hotkey\n"
-    "; hotkey mode: silence the car's own radio while Custom is on\n"
+    "mode=wheel\n"
+    "; silence the car's own radio while Custom is on\n"
     "mute_game_radio=1\n"
     "shuffle=1\n"
     "volume=35\n"
@@ -240,7 +243,10 @@ Config load_config(const std::wstring& path)
         if (eq == std::string::npos) return;
         const std::string k = upper(trim(line.substr(0, eq)));
         const std::string v = trim(line.substr(eq + 1));
-        if (k == "MODE") c.radio_off_mode = upper(v) == "RADIO_OFF";
+        if (k == "MODE") {
+            c.radio_off_mode = upper(v) == "RADIO_OFF";
+            c.wheel_mode = upper(v) == "WHEEL";
+        }
         else if (k == "MUTE_GAME_RADIO") c.mute_game_radio = atoi(v.c_str()) != 0;
         else if (k == "SHUFFLE") c.shuffle = atoi(v.c_str()) != 0;
         else if (k == "VOLUME") c.volume = atoi(v.c_str());
@@ -380,6 +386,11 @@ EdgeKeys g_keys;
 
 bool g_custom_on = false;              // hotkey mode toggle
 bool g_user_paused = false;            // pause/play button
+bool g_game_paused = false;            // pause menu (game timer stopped)
+int32_t g_last_game_timer = 0;
+double g_timer_still = 0.0;            // real seconds the game timer has not moved
+int g_wheel_fails = 0;
+double g_wheel_retry = 0.0;
 bool g_active = false;                 // Custom audio currently playing
 vise::NativeHandle g_muted_veh{};      // vehicle whose radio we silenced
 double g_mute_timer = 0.0;
@@ -411,8 +422,22 @@ void VISE_CALL on_tick(void*, double dt)
 {
     flush_log_to_host();
     if (!g_engine_started) return;
+    g_engine.heartbeat();
 
     const vise::game::NativeInvoker inv(g_host);
+
+    // Game paused? The game timer stops (and frame time drops to 0) while the pause menu is open.
+    {
+        const int32_t gt = inv.call<int32_t>(N::MISC::GET_GAME_TIMER);
+        const float ft = inv.call<float>(N::MISC::GET_FRAME_TIME);
+        if (gt == g_last_game_timer) g_timer_still += dt; else g_timer_still = 0.0;
+        g_last_game_timer = gt;
+        const bool paused = ft <= 0.0f || g_timer_still > 0.15;
+        if (paused != g_game_paused) {
+            g_game_paused = paused;
+            logf("gta6-fm: game %s (timer %d, frame time %.4f)", paused ? "paused" : "resumed", gt, ft);
+        }
+    }
     const bool focused = game_focused();
     poll_pad();
 
@@ -456,9 +481,31 @@ void VISE_CALL on_tick(void*, double dt)
     if (k_up) { g_engine.change_volume(5); logf("gta6-fm: volume %d", g_engine.volume()); }
     if (k_down) { g_engine.change_volume(-5); logf("gta6-fm: volume %d", g_engine.volume()); }
 
+    // Radio wheel: add Custom once the player is in a vehicle (retries a few times, then gives up).
+    if (g_cfg.wheel_mode && in_vehicle && g_wheel_fails < 5) {
+        g_wheel_retry -= dt;
+        if (g_wheel_retry <= 0.0) {
+            g_wheel_retry = 2.0;
+            if (!fm::wheel_custom_on_wheel()) {
+                if (fm::wheel_inject(&logf)) g_wheel_fails = 0;
+                else if (++g_wheel_fails == 5) logf("gta6-fm: wheel injection gave up; the toggle key still works");
+            }
+        }
+    }
+
     // Is Custom selected?
     bool selected = false;
-    if (g_cfg.radio_off_mode) {
+    if (g_cfg.wheel_mode) {
+        if (in_vehicle) {
+            const uint32_t h = inv.call<uint32_t>(N::AUDIO::_GET_PLAYER_RADIO_STATION_HASH);
+            if (h != g_last_station_hash) {
+                logf("gta6-fm: game radio station %08X%s (wheel current=clone: %d)", h,
+                     h == fm::kCustomHash ? " = Custom" : "", fm::wheel_custom_is_current() ? 1 : 0);
+                g_last_station_hash = h;
+            }
+            selected = h == fm::kCustomHash || g_custom_on;
+        }
+    } else if (g_cfg.radio_off_mode) {
         if (in_vehicle) {
             const uint32_t h = inv.call<uint32_t>(N::AUDIO::_GET_PLAYER_RADIO_STATION_HASH);
             if (h != g_last_station_hash) {
@@ -471,7 +518,8 @@ void VISE_CALL on_tick(void*, double dt)
         selected = g_custom_on;
     }
 
-    const bool active = selected && in_vehicle && !g_user_paused && (focused || !g_cfg.pause_unfocused);
+    const bool active = selected && in_vehicle && !g_user_paused && !g_game_paused &&
+                        (focused || !g_cfg.pause_unfocused);
     if (active != g_active) {
         g_active = active;
         g_engine.set_playing(active);
@@ -533,7 +581,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     for (auto& s : load_stations(dir + L"\\stations.txt")) stations.push_back(std::move(s));
 
     logf("gta6-fm: %zu local files, %zu stations, mode=%s, data folder %s", files.size(), stations.size(),
-         g_cfg.radio_off_mode ? "radio_off" : "hotkey", narrow(dir).c_str());
+         g_cfg.wheel_mode ? "wheel" : g_cfg.radio_off_mode ? "radio_off" : "hotkey", narrow(dir).c_str());
 
     if (HMODULE xi = LoadLibraryW(L"xinput1_4.dll"))
         g_xinput = reinterpret_cast<XInputGetStateFn>(GetProcAddress(xi, "XInputGetState"));
@@ -559,9 +607,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 
     if (api.register_tick(&on_tick, nullptr, &g_tick) == VISE_OK) {
         g_tick_registered = true;
-        logf("gta6-fm: ready. %s", g_cfg.radio_off_mode
-                                      ? "Set the radio wheel to OFF in a vehicle to hear Custom."
-                                      : "In a vehicle press the toggle key (default F8 / RB+D-Pad Down).");
+        logf("gta6-fm: ready. %s", g_cfg.wheel_mode ? "Pick Custom on the radio wheel in a vehicle (F8 / RB+D-Pad Down also toggles)."
+                                   : g_cfg.radio_off_mode ? "Set the radio wheel to OFF in a vehicle to hear Custom."
+                                   : "In a vehicle press the toggle key (default F8 / RB+D-Pad Down).");
         logf("gta6-fm: radio wheel probe: in a vehicle with the radio on a station, press F7 / RB+Back");
     }
     flush_log_to_host();
