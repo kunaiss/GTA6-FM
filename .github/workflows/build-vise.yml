@@ -41,14 +41,14 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force package/plugins/gta6-fm/music | Out-Null
-          Copy-Item (Get-ChildItem -Recurse build/mod -Filter gta6-fm.asi | Select-Object -First 1).FullName package/plugins/
-          Copy-Item vise/README.md package/GTA6-FM-README.md
+          New-Item -ItemType Directory -Force package/plugins/gta6-custom-radio/music | Out-Null
+          Copy-Item (Get-ChildItem -Recurse build/mod -Filter gta6-custom-radio.asi | Select-Object -First 1).FullName package/plugins/
+          Copy-Item vise/README.md package/GTA6-Custom-Radio-README.md
           Get-ChildItem -Recurse package | ForEach-Object FullName
 
       - uses: actions/upload-artifact@v4
         with:
-          name: gta6-fm-vise
+          name: gta6-custom-radio
           path: package/
           if-no-files-found: error
 
@@ -57,10 +57,10 @@ jobs:
         shell: bash
         run: |
           mkdir pub
-          cp package/plugins/gta6-fm.asi pub/
+          cp package/plugins/gta6-custom-radio.asi pub/
           cd pub
           git init -q
           git checkout -q -b vise-build
-          git add gta6-fm.asi
-          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "gta6-fm.asi from ${GITHUB_SHA}"
+          git add gta6-custom-radio.asi
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "gta6-custom-radio.asi from ${GITHUB_SHA}"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" vise-build

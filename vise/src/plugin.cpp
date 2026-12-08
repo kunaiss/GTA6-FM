@@ -1,6 +1,6 @@
-// plugin.cpp  --  GTA6-FM for VISE (GTA VI 1.0.2.1, PC runners)
+// plugin.cpp  --  GTA6 Custom Radio, a VISE plugin (GTA VI 1.0.2.1, PC runners)
 //
-// Port of mastersword64/GTA6-FM (PS5 payload) to a VISE .asi plugin.
+// Built on mastersword64/GTA6-FM (PS5 payload), ported to a VISE .asi plugin.
 //
 // What changed from the PS5 version and why:
 //   * PS5 game hooks (radio-wheel clone, silent-audio cave, name-capture cave, pad reads) used
@@ -12,7 +12,7 @@
 //       AUDIO::_GET_PLAYER_RADIO_STATION_HASH (->u32) -> optional "Radio Off = Custom" mode
 //   * Audio plays straight from the game process (waveOut), see radio_engine.cpp.
 //
-// Files (created on first run next to the plugin):   plugins\gta6-fm\
+// Files (created on first run next to the plugin):   plugins\gta6-custom-radio\
 //   radio.ini     settings + key/button bindings
 //   stations.txt  Name=URL per line (http or https, MP3 streams, .m3u/.pls links ok)
 //   music\        your own mp3 / flac / wav / ogg files (sub-folders scanned)
@@ -103,7 +103,7 @@ struct Config {
 };
 
 const char kDefaultIni[] =
-    "; GTA6-FM for VISE - settings\n"
+    "; GTA6 Custom Radio - settings\n"
     ";\n"
     "; mode = wheel      adds a Custom station to the radio wheel (the toggle key also works)\n"
     "; mode = hotkey     press the toggle key/button in a vehicle to switch the Custom radio on/off\n"
@@ -273,7 +273,7 @@ void add_missing_ini_keys(const std::wstring& path)
     if (add.empty()) return;
     if (FILE* f = _wfopen(path.c_str(), L"ab")) {
         if (!have.empty() && have.back() != '\n') fputs("\n", f);
-        fputs("; --- added by a GTA6-FM update ---\n", f);
+        fputs("; --- added by a GTA6 Custom Radio update ---\n", f);
         fputs(add.c_str(), f);
         fclose(f);
     }
@@ -400,7 +400,7 @@ void save_state()
 {
     if (g_state_path.empty()) return;
     if (FILE* f = _wfopen(g_state_path.c_str(), L"wb")) {
-        fprintf(f, "; GTA6-FM state (written by the plugin)\nlast_custom=%d\ncustom_station=%d\n", g_last_custom ? 1 : 0,
+        fprintf(f, "; GTA6 Custom Radio state (written by the plugin)\nlast_custom=%d\ncustom_station=%d\n", g_last_custom ? 1 : 0,
                 g_saved_station);
         fclose(f);
     }
@@ -497,7 +497,7 @@ void set_vehicle_radio_volume(const vise::game::NativeInvoker& inv, const vise::
     if (!veh.valid()) return;
     const auto r = inv.try_call<bool>(N::AUDIO::_SET_ENTITY_RADIO_VOLUME, veh, v, true);
     if (!g_logged_mute_result || v > 0.5f) {
-        logf("gta6-fm: _SET_ENTITY_RADIO_VOLUME(%.1f) -> %s", v, r.has_value() ? (*r ? "true" : "false") : "call failed");
+        logf("custom-radio: _SET_ENTITY_RADIO_VOLUME(%.1f) -> %s", v, r.has_value() ? (*r ? "true" : "false") : "call failed");
         g_logged_mute_result = true;
     }
 }
@@ -505,7 +505,7 @@ void set_vehicle_radio_volume(const vise::game::NativeInvoker& inv, const vise::
 void announce()
 {
     const int i = g_engine.station_index();
-    logf("gta6-fm: station %d/%zu: %s (volume %d)", i + 1, g_engine.station_count(),
+    logf("custom-radio: station %d/%zu: %s (volume %d)", i + 1, g_engine.station_count(),
          narrow(g_engine.station_name(i)).c_str(), g_engine.volume());
 }
 
@@ -524,14 +524,14 @@ void VISE_CALL on_tick(void*, double dt)
         if (gt + 5000 < g_last_game_timer) {   // game timer went back: a save was (re)loaded
             g_restore_pending = true;
             g_restore_wait = 0.0;
-            logf("gta6-fm: new game session detected");
+            logf("custom-radio: new game session detected");
         }
         if (gt == g_last_game_timer) g_timer_still += dt; else g_timer_still = 0.0;
         g_last_game_timer = gt;
         const bool paused = ft <= 0.0f || g_timer_still > 0.15;
         if (paused != g_game_paused) {
             g_game_paused = paused;
-            logf("gta6-fm: game %s (timer %d, frame time %.4f)", paused ? "paused" : "resumed", gt, ft);
+            logf("custom-radio: game %s (timer %d, frame time %.4f)", paused ? "paused" : "resumed", gt, ft);
         }
     }
     const bool focused = game_focused();
@@ -557,20 +557,20 @@ void VISE_CALL on_tick(void*, double dt)
     if (k_shuffle) {
         g_cfg.shuffle = !g_cfg.shuffle;
         g_engine.set_shuffle(g_cfg.shuffle);
-        logf("gta6-fm: shuffle %s", g_cfg.shuffle ? "on" : "off");
+        logf("custom-radio: shuffle %s", g_cfg.shuffle ? "on" : "off");
     }
 
     if (k_toggle && !g_cfg.radio_off_mode) {
         g_custom_on = !g_custom_on;
-        logf("gta6-fm: Custom radio %s", g_custom_on ? "ON" : "OFF");
+        logf("custom-radio: Custom radio %s", g_custom_on ? "ON" : "OFF");
         if (g_custom_on) announce();
     }
     if (k_next) { g_engine.next_station(); announce(); g_saved_station = g_engine.station_index(); save_state(); }
     if (k_prev) { g_engine.prev_station(); announce(); g_saved_station = g_engine.station_index(); save_state(); }
     const bool custom_selected_prev = g_active || g_user_paused;
-    if (k_pause && custom_selected_prev) { g_user_paused = !g_user_paused; logf("gta6-fm: %s", g_user_paused ? "paused" : "playing"); }
-    if (k_ntrack && custom_selected_prev) { g_engine.next_track(); logf("gta6-fm: next track"); }
-    if (k_ptrack && custom_selected_prev) { g_engine.prev_track(); logf("gta6-fm: previous track"); }
+    if (k_pause && custom_selected_prev) { g_user_paused = !g_user_paused; logf("custom-radio: %s", g_user_paused ? "paused" : "playing"); }
+    if (k_ntrack && custom_selected_prev) { g_engine.next_track(); logf("custom-radio: next track"); }
+    if (k_ptrack && custom_selected_prev) { g_engine.prev_track(); logf("custom-radio: previous track"); }
     if (k_probe) {
         fm::ProbeInput pi;
         pi.cur_hash = inv.call<uint32_t>(N::AUDIO::_GET_PLAYER_RADIO_STATION_HASH);
@@ -581,14 +581,14 @@ void VISE_CALL on_tick(void*, double dt)
             pi.hashes.push_back(inv.call<uint32_t>(N::AUDIO::GET_RADIO_STATION_NAME, i));
         fm::run_wheel_probe(pi, &logf);
     }
-    if (k_up) { g_engine.change_volume(5); logf("gta6-fm: volume %d", g_engine.volume()); }
-    if (k_down) { g_engine.change_volume(-5); logf("gta6-fm: volume %d", g_engine.volume()); }
+    if (k_up) { g_engine.change_volume(5); logf("custom-radio: volume %d", g_engine.volume()); }
+    if (k_down) { g_engine.change_volume(-5); logf("custom-radio: volume %d", g_engine.volume()); }
 
     // Custom's own name: hook the game's text lookup and build a private text object for it.
     if (g_cfg.wheel_mode && g_text_state == 0 && !g_cfg.custom_text) {
         g_text_state = 2;
         fm::wheel_set_label(kTemplateLabel);
-        logf("gta6-fm: custom_text=0, Custom uses a borrowed name");
+        logf("custom-radio: custom_text=0, Custom uses a borrowed name");
     }
     if (g_cfg.wheel_mode && g_text_state == 0) {
         fm::meta_hook_install(&logf);
@@ -603,13 +603,13 @@ void VISE_CALL on_tick(void*, double dt)
             if (fm::text_hook_build(&logf, name)) {
                 // Ask the game itself whether Custom's label now resolves; only use it if it does.
                 const bool ok = inv.call<bool>(N::HUD::DOES_TEXT_LABEL_EXIST, fm::kCustomLabel);
-                logf("gta6-fm: Custom text label check: %s", ok ? "exists" : "MISSING, hook turned off");
+                logf("custom-radio: Custom text label check: %s", ok ? "exists" : "MISSING, hook turned off");
                 if (ok) fm::wheel_set_label(fm::kCustomLabel);
                 else fm::text_hook_disable();
             }
             g_text_state = 2;
         } else if (++g_text_tries > 600) {
-            logf("gta6-fm: text model never looked up; Custom will show a borrowed name");
+            logf("custom-radio: text model never looked up; Custom will show a borrowed name");
             g_text_state = 2;
         }
     }
@@ -625,7 +625,7 @@ void VISE_CALL on_tick(void*, double dt)
                     fm::meta_hook_set_custom_settings(fm::wheel_custom_settings());
                 }
                 else if (in_vehicle && ++g_wheel_fails == 5)
-                    logf("gta6-fm: wheel injection gave up; the toggle key still works");
+                    logf("custom-radio: wheel injection gave up; the toggle key still works");
             }
         }
     }
@@ -636,7 +636,7 @@ void VISE_CALL on_tick(void*, double dt)
         if (in_vehicle) {
             const uint32_t h = inv.call<uint32_t>(N::AUDIO::_GET_PLAYER_RADIO_STATION_HASH);
             if (h != g_last_station_hash) {
-                logf("gta6-fm: game radio station %08X%s (wheel current=clone: %d)", h,
+                logf("custom-radio: game radio station %08X%s (wheel current=clone: %d)", h,
                      h == fm::kCustomHash ? " = Custom" : "", fm::wheel_custom_is_current() ? 1 : 0);
                 g_last_station_hash = h;
             }
@@ -654,10 +654,10 @@ void VISE_CALL on_tick(void*, double dt)
                     g_restore_wait += dt;
                     if (h == fm::kCustomHash) {
                         g_restore_pending = false;
-                        logf("gta6-fm: the game restored Custom by itself");
+                        logf("custom-radio: the game restored Custom by itself");
                     } else if (g_restore_wait > 1.5) {
                         const bool ok = inv.call<bool>(N::AUDIO::_CHANGE_ENTITY_RADIO_STATION, veh, fm::kCustomHash, true, false);
-                        logf("gta6-fm: restoring Custom after load: %s", ok ? "ok" : "FAILED");
+                        logf("custom-radio: restoring Custom after load: %s", ok ? "ok" : "FAILED");
                         g_restore_pending = false;
                     }
                 }
@@ -668,7 +668,7 @@ void VISE_CALL on_tick(void*, double dt)
         if (in_vehicle) {
             const uint32_t h = inv.call<uint32_t>(N::AUDIO::_GET_PLAYER_RADIO_STATION_HASH);
             if (h != g_last_station_hash) {
-                logf("gta6-fm: game radio station hash %08X%s", h, h == kRadioOffHash ? " (OFF -> Custom)" : "");
+                logf("custom-radio: game radio station hash %08X%s", h, h == kRadioOffHash ? " (OFF -> Custom)" : "");
                 g_last_station_hash = h;
             }
             selected = h == kRadioOffHash;
@@ -720,11 +720,19 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 {
     const vise::Host api(host);
     if (const auto status = api.check(); status != VISE_OK) return status;
-    if (const auto status = vise::fill_info(info, "gta6-fm", "1.0.0", "mastersword64 (PS5), VISE port"); status != VISE_OK)
+    if (const auto status = vise::fill_info(info, "gta6-custom-radio", "1.0.0", "based on GTA6-FM by mastersword64"); status != VISE_OK)
         return status;
     g_host = api;
 
-    const std::wstring dir = module_dir() + L"\\gta6-fm";
+    const std::wstring mdir = module_dir();
+    const std::wstring dir = mdir + L"\\gta6-custom-radio";
+    // An older install (GTA6-FM for VISE) used plugins\\gta6-fm: take its settings and music over.
+    const std::wstring old_dir = mdir + L"\\gta6-fm";
+    bool migrated = false;
+    if (GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        (GetFileAttributesW(old_dir.c_str()) & FILE_ATTRIBUTE_DIRECTORY) &&
+        GetFileAttributesW(old_dir.c_str()) != INVALID_FILE_ATTRIBUTES)
+        migrated = MoveFileW(old_dir.c_str(), dir.c_str()) != 0;
     CreateDirectoryW(dir.c_str(), nullptr);
     CreateDirectoryW((dir + L"\\music").c_str(), nullptr);
     write_text_if_missing(dir + L"\\radio.ini", kDefaultIni);
@@ -732,6 +740,14 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     write_text_if_missing(dir + L"\\stations.txt", kDefaultStations);
     g_log_file = _wfopen((dir + L"\\radio.log").c_str(), L"w");
 
+    if (migrated) logf("custom-radio: moved your settings and music from plugins\\gta6-fm to plugins\\gta6-custom-radio");
+    // The old plugin file must not run at the same time (both would hook the same game functions).
+    if (GetFileAttributesW((mdir + L"\\gta6-fm.asi").c_str()) != INVALID_FILE_ATTRIBUTES) {
+        logf("custom-radio: the old plugins\\gta6-fm.asi is still installed. Delete it and restart; "
+             "GTA6 Custom Radio stays off until then.");
+        flush_log_to_host();
+        return VISE_OK;
+    }
     g_cfg = load_config(dir + L"\\radio.ini");
     fm::wheel_set_icon_slot(g_cfg.station_icon);
     fm::wheel_set_silence(g_cfg.silence_clone);
@@ -742,24 +758,24 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     if (!files.empty()) stations.push_back({L"Local Music", ""});
     for (auto& s : load_stations(dir + L"\\stations.txt")) stations.push_back(std::move(s));
 
-    logf("gta6-fm: %zu local files, %zu stations, mode=%s, data folder %s", files.size(), stations.size(),
+    logf("custom-radio: %zu local files, %zu stations, mode=%s, data folder %s", files.size(), stations.size(),
          g_cfg.wheel_mode ? "wheel" : g_cfg.radio_off_mode ? "radio_off" : "hotkey", narrow(dir).c_str());
 
     if (HMODULE xi = LoadLibraryW(L"xinput1_4.dll"))
         g_xinput = reinterpret_cast<XInputGetStateFn>(GetProcAddress(xi, "XInputGetState"));
 
     if (!api.has_natives()) {
-        logf("gta6-fm: host has no natives capability; plugin idle");
+        logf("custom-radio: host has no natives capability; plugin idle");
         flush_log_to_host();
         return VISE_OK;
     }
     if (!api.has_capability("script_tick")) {
-        logf("gta6-fm: host has no script_tick capability; plugin idle");
+        logf("custom-radio: host has no script_tick capability; plugin idle");
         flush_log_to_host();
         return VISE_OK;
     }
     if (stations.empty()) {
-        logf("gta6-fm: no stations and no music files; add some to %s", narrow(dir).c_str());
+        logf("custom-radio: no stations and no music files; add some to %s", narrow(dir).c_str());
         flush_log_to_host();
         return VISE_OK;
     }
@@ -768,15 +784,15 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     load_state();
     const int first = (g_saved_station >= 0 && g_saved_station < (int)stations.size()) ? g_saved_station : g_cfg.start_station;
     g_engine.start(&logf, std::move(stations), std::move(files), g_cfg.shuffle, g_cfg.volume, first);
-    logf("gta6-fm: remembered: last choice %s, Custom source %d", g_last_custom ? "Custom" : "another station", first + 1);
+    logf("custom-radio: remembered: last choice %s, Custom source %d", g_last_custom ? "Custom" : "another station", first + 1);
     g_engine_started = true;
 
     if (api.register_tick(&on_tick, nullptr, &g_tick) == VISE_OK) {
         g_tick_registered = true;
-        logf("gta6-fm: ready. %s", g_cfg.wheel_mode ? "Pick Custom on the radio wheel in a vehicle (F8 also toggles)."
+        logf("custom-radio: ready. %s", g_cfg.wheel_mode ? "Pick Custom on the radio wheel in a vehicle (F8 also toggles)."
                                    : g_cfg.radio_off_mode ? "Set the radio wheel to OFF in a vehicle to hear Custom."
                                    : "In a vehicle press the toggle key (default F8).");
-        logf("gta6-fm: radio wheel probe: in a vehicle with the radio on a station, press F7 / RB+Back");
+        logf("custom-radio: radio wheel probe: in a vehicle with the radio on a station, press F7 / RB+Back");
     }
     flush_log_to_host();
     return VISE_OK;

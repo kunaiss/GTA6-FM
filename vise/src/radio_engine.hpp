@@ -1,4 +1,4 @@
-// radio_engine.hpp  --  GTA6-FM for VISE: audio side (no game code here).
+// radio_engine.hpp  --  GTA6 Custom Radio: audio side (no game code here).
 //
 // Owns one worker thread that decodes the current station and feeds it to the
 // Windows waveOut device. The game thread only sends commands through the

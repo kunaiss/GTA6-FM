@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Gta6FmVise LANGUAGES C CXX)
+project(Gta6CustomRadio LANGUAGES C CXX)
 
 # VISE SDK: installed package (CMAKE_PREFIX_PATH) or a VISE checkout (VISE_ROOT).
 set(VISE_ROOT "" CACHE PATH "Path to a VISE repository checkout")
@@ -21,11 +21,11 @@ if(MSVC)
     target_compile_definitions(gta6fm_decoders PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_library(gta6-fm MODULE src/plugin.cpp src/radio_engine.cpp src/wheel_probe.cpp src/wheel_inject.cpp src/text_hook.cpp src/meta_hook.cpp)
-target_link_libraries(gta6-fm PRIVATE vise::sdk_cpp gta6fm_decoders winmm winhttp ole32)
-target_compile_features(gta6-fm PRIVATE cxx_std_20)
-target_compile_definitions(gta6-fm PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
-set_target_properties(gta6-fm PROPERTIES
+add_library(gta6-custom-radio MODULE src/plugin.cpp src/radio_engine.cpp src/wheel_probe.cpp src/wheel_inject.cpp src/text_hook.cpp src/meta_hook.cpp)
+target_link_libraries(gta6-custom-radio PRIVATE vise::sdk_cpp gta6fm_decoders winmm winhttp ole32)
+target_compile_features(gta6-custom-radio PRIVATE cxx_std_20)
+target_compile_definitions(gta6-custom-radio PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+set_target_properties(gta6-custom-radio PROPERTIES
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
     PREFIX ""
@@ -35,5 +35,5 @@ set_target_properties(gta6-fm PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/modules")
 set_target_properties(gta6fm_decoders PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 if(MSVC)
-    target_compile_options(gta6-fm PRIVATE /W3 /permissive- /utf-8)
+    target_compile_options(gta6-custom-radio PRIVATE /W3 /permissive- /utf-8)
 endif()

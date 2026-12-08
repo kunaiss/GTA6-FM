@@ -1,6 +1,6 @@
 // Default stations.txt written on first run (copied from GTA6-FM's stations.txt).
 namespace {
-const char kDefaultStations[] = R"FM(# GTA6-FM Internet Radio Stations
+const char kDefaultStations[] = R"FM(# GTA6 Custom Radio - Internet Radio Stations (list from GTA6-FM by mastersword64)
 # Format: Station Name=http://stream-url:port/path
 # PC/VISE version: http:// and https:// both work. MP3 streams only.
 # .m3u / .pls playlist links are followed automatically.

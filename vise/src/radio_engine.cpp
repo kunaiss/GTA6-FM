@@ -1,4 +1,4 @@
-// radio_engine.cpp  --  GTA6-FM for VISE: decoding + playback thread.
+// radio_engine.cpp  --  GTA6 Custom Radio: decoding + playback thread.
 //
 // PS5 -> PC changes: the PS5 build decoded in a separate payload and pushed PCM over UDP
 // to a ShellUI audio stub. Here the plugin already lives in the game process, so it simply
@@ -172,16 +172,16 @@ public:
         wchar_t extra[2048] = {};
         uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = 2047;
         if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
-            log("gta6-fm: bad station URL '%s'", narrow(url).c_str());
+            log("custom-radio: bad station URL '%s'", narrow(url).c_str());
             return 0;
         }
         std::wstring full_path = std::wstring(path) + extra;
         if (full_path.empty()) full_path = L"/";
 
-        ses_ = WinHttpOpen(L"GTA6-FM/1.0 (VISE)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+        ses_ = WinHttpOpen(L"GTA6-Custom-Radio/1.0 (VISE)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                            WINHTTP_NO_PROXY_BYPASS, 0);
         if (!ses_)
-            ses_ = WinHttpOpen(L"GTA6-FM/1.0 (VISE)", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+            ses_ = WinHttpOpen(L"GTA6-Custom-Radio/1.0 (VISE)", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                                WINHTTP_NO_PROXY_BYPASS, 0);
         if (!ses_) return 0;
         WinHttpSetTimeouts(ses_, 8000, 8000, 8000, 10000);
@@ -194,7 +194,7 @@ public:
         const wchar_t* hdr = L"Icy-MetaData: 1\r\n";
         if (!WinHttpSendRequest(req_, hdr, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
             !WinHttpReceiveResponse(req_, nullptr)) {
-            log("gta6-fm: connect failed for '%s' (error %lu)", narrow(url).c_str(), GetLastError());
+            log("custom-radio: connect failed for '%s' (error %lu)", narrow(url).c_str(), GetLastError());
             return 0;
         }
         DWORD status = 0, sz = sizeof(status);
@@ -319,7 +319,7 @@ std::unique_ptr<Source> open_stream(std::string url, LogFn log, const std::atomi
         const DWORD status = s->http.open(widen(url), log);
         if (status == 0) return nullptr;
         if (status >= 400) {
-            log("gta6-fm: station returned HTTP %lu: %s", status, url.c_str());
+            log("custom-radio: station returned HTTP %lu: %s", status, url.c_str());
             return nullptr;
         }
         const std::wstring ct = s->http.content_type();
@@ -331,14 +331,14 @@ std::unique_ptr<Source> open_stream(std::string url, LogFn log, const std::atomi
             size_t r;
             while (body.size() < 65536 && (r = s->http.read(buf, sizeof buf)) > 0) body.append(buf, r);
             const std::string next = playlist_first_url(body);
-            if (next.empty()) { log("gta6-fm: playlist had no stream URL: %s", url.c_str()); return nullptr; }
-            log("gta6-fm: playlist -> %s", next.c_str());
+            if (next.empty()) { log("custom-radio: playlist had no stream URL: %s", url.c_str()); return nullptr; }
+            log("custom-radio: playlist -> %s", next.c_str());
             url = next;
             continue;
         }
         if (ct.find(L"ogg") != std::wstring::npos || ct.find(L"aac") != std::wstring::npos ||
             ct.find(L"mp4") != std::wstring::npos) {
-            log("gta6-fm: unsupported stream format '%s' (MP3 streams only): %s", narrow(ct).c_str(), url.c_str());
+            log("custom-radio: unsupported stream format '%s' (MP3 streams only): %s", narrow(ct).c_str(), url.c_str());
             return nullptr;
         }
         const std::wstring mi = s->http.header(L"icy-metaint");
@@ -348,7 +348,7 @@ std::unique_ptr<Source> open_stream(std::string url, LogFn log, const std::atomi
         s->my_gen = my_gen;
         const std::wstring icy_name = s->http.header(L"icy-name");
         if (!drmp3_init(&s->mp3, &Mp3Stream::on_read, nullptr, nullptr, nullptr, s.get(), nullptr)) {
-            log("gta6-fm: could not decode stream (not MP3?): %s", url.c_str());
+            log("custom-radio: could not decode stream (not MP3?): %s", url.c_str());
             return nullptr;
         }
         s->ok = true;
@@ -356,7 +356,7 @@ std::unique_ptr<Source> open_stream(std::string url, LogFn log, const std::atomi
         s->rate = s->mp3.sampleRate;
         if (s->channels == 0 || s->channels > 2 || s->rate == 0) return nullptr;
         if (s->title.empty() && !icy_name.empty()) { s->title = narrow(icy_name); s->title_changed = true; }
-        log("gta6-fm: stream connected (%u Hz, %u ch, metaint %d): %s", s->rate, s->channels, s->metaint, url.c_str());
+        log("custom-radio: stream connected (%u Hz, %u ch, metaint %d): %s", s->rate, s->channels, s->metaint, url.c_str());
         return s;
     }
     return nullptr;
@@ -597,7 +597,7 @@ void RadioEngine::worker()
                     cur_pos = order_pos;
                     const std::wstring& f = files_[order[order_pos++]];
                     src = open_file(f);
-                    if (!src) log_("gta6-fm: skipped unreadable file %s", narrow(f).c_str());
+                    if (!src) log_("custom-radio: skipped unreadable file %s", narrow(f).c_str());
                 }
             } else {
                 src = open_stream(s.url, log_, &station_gen_, gen);
@@ -607,7 +607,7 @@ void RadioEngine::worker()
             if (!src) {
                 ++fail_streak;
                 if (fail_streak == 1 || fail_streak % 10 == 0)
-                    log_("gta6-fm: station '%s' unavailable, retrying", narrow(s.name).c_str());
+                    log_("custom-radio: station '%s' unavailable, retrying", narrow(s.name).c_str());
                 for (int i = 0; i < 60 && !quit_ && station_gen_.load() == gen && station_.load() == st; ++i) Sleep(50);
                 src_gen = -1;
                 continue;
@@ -615,10 +615,10 @@ void RadioEngine::worker()
             fail_streak = 0;
             played = 0;
             cur_rate_ = src->rate;
-            log_("gta6-fm: [%s] %s", narrow(s.name).c_str(), src->title.c_str());
+            log_("custom-radio: [%s] %s", narrow(s.name).c_str(), src->title.c_str());
             src->title_changed = false;
             if (!out.matches(src->channels, src->rate) && !out.open(src->channels, src->rate)) {
-                log_("gta6-fm: could not open audio output (%u Hz, %u ch)", src->rate, src->channels);
+                log_("custom-radio: could not open audio output (%u Hz, %u ch)", src->rate, src->channels);
                 src.reset();
                 Sleep(1000);
                 continue;
@@ -638,13 +638,13 @@ void RadioEngine::worker()
         }
         if (src->title_changed) {
             src->title_changed = false;
-            log_("gta6-fm: [%s] %s", narrow(stations_[src_station].name).c_str(), src->title.c_str());
+            log_("custom-radio: [%s] %s", narrow(stations_[src_station].name).c_str(), src->title.c_str());
         }
         if (got > 0) { out.submit(got, volume_.load()); played += got; }
         if (got < frames && station_gen_.load() == src_gen) {
             // Track finished (local) or stream dropped: open the next one.
             if (!stations_[src_station].url.empty()) {
-                log_("gta6-fm: stream ended, reconnecting");
+                log_("custom-radio: stream ended, reconnecting");
                 Sleep(500);
             }
             src.reset();
