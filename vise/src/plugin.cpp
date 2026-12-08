@@ -90,12 +90,12 @@ struct Config {
     int  key_toggle = VK_F8, key_pause = VK_PAUSE, key_next = VK_NEXT, key_prev = VK_PRIOR;
     int  key_next_track = VK_END, key_prev_track = VK_HOME, key_probe = VK_F7;
     int  key_vol_up = VK_OEM_6, key_vol_down = VK_OEM_4;
-    WORD pad_toggle = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_DOWN;
+    WORD pad_toggle = 0;   // not needed in wheel mode
     WORD pad_pause = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_B;
-    WORD pad_next_track = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_RIGHT;
-    WORD pad_prev_track = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_LEFT;
-    WORD pad_next = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_UP;
-    WORD pad_prev = XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_DPAD_UP;
+    WORD pad_next_track = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_UP;
+    WORD pad_prev_track = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_DOWN;
+    WORD pad_next = XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_DPAD_UP;
+    WORD pad_prev = XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_DPAD_DOWN;
     WORD pad_probe = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_BACK;
     WORD pad_vol_up = 0, pad_vol_down = 0, pad_shuffle = 0;
     int  key_shuffle = 0;
@@ -141,12 +141,13 @@ const char kDefaultIni[] =
     "key_probe=F7\n"
     ";\n"
     "; Controller (XInput): RB LB A B X Y UP DOWN LEFT RIGHT BACK START LS RS joined with +\n"
-    "pad_toggle=RB+DOWN\n"
+"; (toggle is only needed in hotkey mode, e.g. pad_toggle=LB+B)\n"
+    "pad_toggle=\n"
     "pad_pause=RB+B\n"
-    "pad_next_track=RB+RIGHT\n"
-    "pad_prev_track=RB+LEFT\n"
-    "pad_next=RB+UP\n"
-    "pad_prev=LB+UP\n"
+    "pad_next_track=RB+UP\n"
+    "pad_prev_track=RB+DOWN\n"
+    "pad_next=LB+UP\n"
+    "pad_prev=LB+DOWN\n"
     "pad_probe=RB+BACK\n"
     "; volume / shuffle on the controller (empty = not bound), e.g. LB+RIGHT\n"
     "pad_vol_up=\n"
@@ -692,9 +693,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 
     if (api.register_tick(&on_tick, nullptr, &g_tick) == VISE_OK) {
         g_tick_registered = true;
-        logf("gta6-fm: ready. %s", g_cfg.wheel_mode ? "Pick Custom on the radio wheel in a vehicle (F8 / RB+D-Pad Down also toggles)."
+        logf("gta6-fm: ready. %s", g_cfg.wheel_mode ? "Pick Custom on the radio wheel in a vehicle (F8 also toggles)."
                                    : g_cfg.radio_off_mode ? "Set the radio wheel to OFF in a vehicle to hear Custom."
-                                   : "In a vehicle press the toggle key (default F8 / RB+D-Pad Down).");
+                                   : "In a vehicle press the toggle key (default F8).");
         logf("gta6-fm: radio wheel probe: in a vehicle with the radio on a station, press F7 / RB+Back");
     }
     flush_log_to_host();

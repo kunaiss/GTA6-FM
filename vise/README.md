@@ -19,12 +19,12 @@ It plays internet radio (MP3 streams over http or https) or your own music
 
 | Action | Keyboard | Controller |
 | :--- | :--- | :--- |
-| Custom radio on / off | F8 | RB + D-Pad Down |
+| Custom radio on / off (hotkey mode) | F8 | (unset) |
 | Pause / play | Pause | RB + B |
-| Next track | End | RB + D-Pad Right |
-| Previous track (restarts the song if >3 s in) | Home | RB + D-Pad Left |
-| Next station | Page Down | RB + D-Pad Up |
-| Previous station | Page Up | LB + D-Pad Up |
+| Next track | End | RB + D-Pad Up |
+| Previous track (restarts the song if >3 s in) | Home | RB + D-Pad Down |
+| Next station | Page Down | LB + D-Pad Up |
+| Previous station | Page Up | LB + D-Pad Down |
 | Volume up / down | `]` / `[` | |
 | Radio wheel probe (writes to radio.log) | F7 | RB + Back |
 
