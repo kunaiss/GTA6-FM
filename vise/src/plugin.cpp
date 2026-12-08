@@ -79,6 +79,8 @@ struct Config {
     bool radio_off_mode = false;     // mode=radio_off
     bool wheel_mode = true;          // mode=wheel: Custom station on the radio wheel
     std::string station_name = "Custom";
+    std::string borrowed_name = "Thrillbilly Mud Club Radio";
+    bool silence_clone = true;
     int  station_icon = 0;
     bool mute_game_radio = true;
     bool shuffle = true;
@@ -108,6 +110,11 @@ const char kDefaultIni[] =
     "mode=wheel\n"
     "; wheel mode: name shown on the radio wheel (empty = keep the borrowed name)\n"
     "station_name=Custom\n"
+    "; the name the wheel shows for Custom before renaming (English game text; change it if your\n"
+    "; game language differs)\n"
+    "borrowed_name=Thrillbilly Mud Club Radio\n"
+    "; 1 = remove the copied station's songs so only your music plays on Custom\n"
+    "silence_clone=1\n"
     "; wheel mode: logo. 0 = default, or 1-22 = use the logo of that station on the wheel\n"
     "; (numbered clockwise in the order the game lists them; see radio.log after a probe)\n"
     "station_icon=0\n"
@@ -288,6 +295,8 @@ Config load_config(const std::wstring& path)
             c.wheel_mode = upper(v) == "WHEEL";
         }
         else if (k == "STATION_NAME") c.station_name = v;
+        else if (k == "BORROWED_NAME") c.borrowed_name = v;
+        else if (k == "SILENCE_CLONE") c.silence_clone = atoi(v.c_str()) != 0;
         else if (k == "STATION_ICON") c.station_icon = atoi(v.c_str());
         else if (k == "MUTE_GAME_RADIO") c.mute_game_radio = atoi(v.c_str()) != 0;
         else if (k == "SHUFFLE") c.shuffle = atoi(v.c_str()) != 0;
@@ -532,7 +541,7 @@ void VISE_CALL on_tick(void*, double dt)
         for (int32_t i = 0; i < pi.unlocked && i < 128; ++i)
             pi.hashes.push_back(inv.call<uint32_t>(N::AUDIO::GET_RADIO_STATION_NAME, i));
         fm::run_wheel_probe(pi, &logf);
-        fm::name_patch_start(&logf, g_cfg.wheel_mode ? g_cfg.station_name : std::string());
+        if (g_cfg.wheel_mode) fm::name_patch_start(&logf, g_cfg.borrowed_name, g_cfg.station_name);
     }
     if (k_up) { g_engine.change_volume(5); logf("gta6-fm: volume %d", g_engine.volume()); }
     if (k_down) { g_engine.change_volume(-5); logf("gta6-fm: volume %d", g_engine.volume()); }
@@ -557,7 +566,7 @@ void VISE_CALL on_tick(void*, double dt)
         g_rename_timer -= dt;
         if (g_rename_timer < 0.0 && !g_renamed && !g_cfg.station_name.empty()) {
             g_renamed = true;
-            fm::name_patch_start(&logf, g_cfg.station_name);
+            fm::name_patch_start(&logf, g_cfg.borrowed_name, g_cfg.station_name);
         }
     }
 
@@ -575,7 +584,7 @@ void VISE_CALL on_tick(void*, double dt)
             // The wheel has drawn our label by now, so its text is loaded: rename it once.
             if (h == fm::kCustomHash && !g_renamed && !g_cfg.station_name.empty()) {
                 g_renamed = true;
-                fm::name_patch_start(&logf, g_cfg.station_name);
+                fm::name_patch_start(&logf, g_cfg.borrowed_name, g_cfg.station_name);
             }
         }
     } else if (g_cfg.radio_off_mode) {
@@ -648,6 +657,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 
     g_cfg = load_config(dir + L"\\radio.ini");
     fm::wheel_set_icon_slot(g_cfg.station_icon);
+    fm::wheel_set_silence(g_cfg.silence_clone);
 
     std::vector<std::wstring> files;
     scan_music(dir + L"\\music", files);

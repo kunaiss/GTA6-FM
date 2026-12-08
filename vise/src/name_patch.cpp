@@ -1,10 +1,9 @@
 // name_patch.cpp  --  rename the Custom station on the radio wheel.
 //
-// The wheel shows Custom with the name of text label 0xFD094486 (the UI entry the PS5 mod borrows).
-// The PS5 build hooked the game's text lookup for that hash and rewrote the returned string. On PC
-// there is no code hook yet, so this scans the game's memory for the label hash, finds string
-// pointers stored next to it (the text table entry), and points them at our own copy of the name.
-// The scan runs on its own thread and only reads, except for the final pointer swap.
+// The wheel shows Custom with the name of text label 0xFD094486 (the UI entry the PS5 mod borrows),
+// which in English is "Thrillbilly Mud Club Radio". The PS5 build hooked the game's text lookup for
+// that label; on PC (no code hook yet) the loaded text is found by its content and rewritten.
+// A scan for string pointers next to the label hash found none on PC, so the text is matched directly.
 
 #include "name_patch.hpp"
 
@@ -20,7 +19,6 @@
 namespace fm {
 namespace {
 
-constexpr uint32_t kLabel = 0xFD094486u;
 std::atomic<bool> g_running{false};
 char* g_name = nullptr;   // our string, never freed (the game may keep the pointer)
 
@@ -37,124 +35,137 @@ bool wr(uintptr_t a, const void* in, size_t n)
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-// A plausible display string: 2..63 bytes, printable ASCII or UTF-8, NUL-terminated.
-bool read_cstr(uintptr_t p, std::string& out)
-{
-    if (p < 0x10000 || p > 0x7FFFFFFFFFFFull) return false;
-    char b[64];
-    if (!rd(p, b, sizeof b)) return false;
-    size_t n = 0;
-    while (n < sizeof b && b[n]) {
-        const unsigned char c = (unsigned char)b[n];
-        if (c < 0x20 && c != '\t') return false;
-        ++n;
-    }
-    if (n < 2 || n == sizeof b) return false;
-    out.assign(b, n);
-    return true;
-}
 
-bool looks_like_display_name(const std::string& s)
-{
-    bool lower = false, space = false;
-    for (char c : s) { if (c >= 'a' && c <= 'z') lower = true; if (c == ' ') space = true; }
-    const bool ident = s.find('_') != std::string::npos && !space;
-    return (lower || space || s.size() <= 24) && !ident;
-}
 
-struct Cand { uintptr_t field; uintptr_t str; std::string text; };
-
-void scan(LogFn L, std::string new_name, bool apply)
+// Finds every copy of the borrowed station's display name (UTF-8 and UTF-16) and overwrites it.
+// If the new name is longer than the old one, pointers to the old text are redirected instead.
+void scan(LogFn L, std::string old_name, std::string new_name)
 {
-    L("name: scanning game memory for text label %08X ...", kLabel);
     const DWORD t0 = GetTickCount();
-    std::vector<Cand> cands;
-    size_t hits = 0;
-    unsigned long long scanned = 0, next_report = 1ull << 30;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    std::vector<uint8_t> buf(1 << 20);
+    ULONG_PTR stk_lo = 0, stk_hi = 0;
+    GetCurrentThreadStackLimits(&stk_lo, &stk_hi);
 
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
-    uintptr_t addr = (uintptr_t)si.lpMinimumApplicationAddress;
-    const uintptr_t end = (uintptr_t)si.lpMaximumApplicationAddress;
-    MEMORY_BASIC_INFORMATION mbi;
-    while (addr < end && VirtualQuery((LPCVOID)addr, &mbi, sizeof mbi) == sizeof mbi) {
-        const uintptr_t rb = (uintptr_t)mbi.BaseAddress;
-        const size_t rs = mbi.RegionSize;
-        const DWORD pr = mbi.Protect & 0xFF;
-        const bool readable = pr == PAGE_READONLY || pr == PAGE_READWRITE || pr == PAGE_WRITECOPY;
-        // Skip GPU/upload heaps (write-combined or uncached memory is extremely slow to read).
-        const bool slow = (mbi.Protect & (PAGE_WRITECOMBINE | PAGE_NOCACHE)) != 0;
-        if (GetTickCount() - t0 > 60000) { L("name: scan stopped after 60 s"); break; }
-        if (mbi.State == MEM_COMMIT && readable && !slow && !(mbi.Protect & PAGE_GUARD) &&
-            (mbi.Type == MEM_PRIVATE || mbi.Type == MEM_IMAGE) && rs <= (1ull << 31) &&
-            (uintptr_t)g_name - rb >= rs) {
-            scanned += rs;
-            if (scanned >= next_report) {
-                L("name:   ... %llu MB scanned", (unsigned long long)(scanned >> 20));
-                next_report += 1ull << 30;
-            }
-            for (size_t off = 0; off < rs; off += buf.size()) {
-                const size_t n = rs - off < buf.size() ? rs - off : buf.size();
-                if (!rd(rb + off, buf.data(), n)) break;
-                for (size_t i = 0; i + 4 <= n; i += 4) {
-                    uint32_t v;
-                    memcpy(&v, buf.data() + i, 4);
-                    if (v != kLabel) continue;
-                    ++hits;
-                    const uintptr_t a = rb + off + i;
-                    for (intptr_t d = -0x20; d <= 0x28; d += 8) {
-                        const uintptr_t f = ((a & ~(uintptr_t)7) + d);
-                        uint64_t q = 0;
-                        std::string s;
-                        if (rd(f, &q, 8) && read_cstr((uintptr_t)q, s)) {
-                            if (cands.size() < 400) cands.push_back({f, (uintptr_t)q, s});
-                            if (cands.size() <= 60)
-                                L("name:   hash @%llx  field %+lld -> \"%s\"", (unsigned long long)a, (long long)(f - a),
-                                  s.c_str());
-                        }
-                    }
+    // Patterns live in our own allocation (excluded from the scan) so they can't match themselves.
+    const std::wstring wold = [&] {
+        std::wstring w(old_name.size(), L'\0');
+        w.resize(MultiByteToWideChar(CP_UTF8, 0, old_name.c_str(), (int)old_name.size(), w.data(), (int)w.size()));
+        return w;
+    }();
+    const std::wstring wnew = [&] {
+        std::wstring w(new_name.size() + 1, L'\0');
+        w.resize(MultiByteToWideChar(CP_UTF8, 0, new_name.c_str(), (int)new_name.size(), w.data(), (int)w.size()));
+        return w;
+    }();
+    uint8_t* pat8 = reinterpret_cast<uint8_t*>(g_name) + 1024;
+    uint8_t* pat16 = reinterpret_cast<uint8_t*>(g_name) + 2048;
+    wchar_t* gw = reinterpret_cast<wchar_t*>(reinterpret_cast<uint8_t*>(g_name) + 512);
+    const size_t n8 = old_name.size(), n16 = wold.size() * 2;
+    memcpy(pat8, old_name.data(), n8);
+    memcpy(pat16, wold.data(), n16);
+    wcsncpy(gw, wnew.c_str(), 250);
+    L("name: looking for \"%s\" to rename it to \"%s\"", old_name.c_str(), new_name.c_str());
+
+    struct Hit { uintptr_t a; bool wide; };
+    std::vector<Hit> found;
+    std::vector<uint8_t> buf((1 << 20) + 1024);
+
+    auto walk = [&](auto&& on_chunk) {
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        uintptr_t addr = (uintptr_t)si.lpMinimumApplicationAddress;
+        const uintptr_t end = (uintptr_t)si.lpMaximumApplicationAddress;
+        MEMORY_BASIC_INFORMATION mbi;
+        while (addr < end && VirtualQuery((LPCVOID)addr, &mbi, sizeof mbi) == sizeof mbi) {
+            const uintptr_t rb = (uintptr_t)mbi.BaseAddress;
+            const size_t rs = mbi.RegionSize;
+            const DWORD pr = mbi.Protect & 0xFF;
+            const bool readable = pr == PAGE_READONLY || pr == PAGE_READWRITE || pr == PAGE_WRITECOPY;
+            const bool slow = (mbi.Protect & (PAGE_WRITECOMBINE | PAGE_NOCACHE)) != 0;
+            const bool mine = ((uintptr_t)g_name - rb < rs) || (stk_lo - rb < rs) || (stk_hi - 1 - rb < rs);
+            if (mbi.State == MEM_COMMIT && readable && !slow && !mine && !(mbi.Protect & PAGE_GUARD) &&
+                (mbi.Type == MEM_PRIVATE || mbi.Type == MEM_IMAGE) && rs <= (1ull << 31)) {
+                const bool writable = pr == PAGE_READWRITE || pr == PAGE_WRITECOPY;
+                for (size_t off = 0; off < rs; off += (1 << 20)) {
+                    const size_t n = rs - off < buf.size() ? rs - off : buf.size();   // 1 KB overlap
+                    if (!rd(rb + off, buf.data(), n)) break;
+                    on_chunk(rb + off, buf.data(), n, writable);
                 }
             }
+            if (GetTickCount() - t0 > 90000) { L("name: scan stopped after 90 s"); return; }
+            if (rb + rs <= addr) break;
+            addr = rb + rs;
         }
-        if (rb + rs <= addr) break;
-        addr = rb + rs;
-    }
-    L("name: %zu label hits, %zu string candidates, %lu ms", hits, cands.size(), GetTickCount() - t0);
+    };
 
-    if (!apply) return;
-    // Patch every candidate that looks like a display name; all of them carried the same text in
-    // testing on PS5 (one table entry plus cached copies).
-    int patched = 0;
-    for (const Cand& c : cands) {
-        if (!looks_like_display_name(c.text)) continue;
-        const uint64_t np = (uint64_t)(uintptr_t)g_name;
-        uint64_t cur = 0;
-        if (!rd(c.field, &cur, 8) || cur != c.str) continue;   // changed since the scan
-        if (wr(c.field, &np, 8)) {
-            ++patched;
-            L("name:   \"%s\" @%llx -> \"%s\"", c.text.c_str(), (unsigned long long)c.field, new_name.c_str());
+    // Pass 1: the text itself.
+    walk([&](uintptr_t base, const uint8_t* p, size_t n, bool writable) {
+        if (!writable) return;
+        const size_t lim = n > (1 << 20) ? (1 << 20) : n;   // only start matches in the non-overlap part
+        for (size_t i = 0; i < lim; ++i) {
+            if (p[i] == pat8[0] && i + n8 <= n && memcmp(p + i, pat8, n8) == 0 && (i + n8 == n || p[i + n8] == 0))
+                found.push_back({base + i, false});
+            else if ((i & 1) == 0 && p[i] == pat16[0] && i + n16 + 2 <= n && memcmp(p + i, pat16, n16) == 0 &&
+                     p[i + n16] == 0 && p[i + n16 + 1] == 0)
+                found.push_back({base + i, true});
         }
+    });
+    L("name: %zu copies of the old name found (%lu ms)", found.size(), GetTickCount() - t0);
+
+    // Overwrite in place (truncated to the old length) ...
+    const size_t keep8 = new_name.size() < n8 ? new_name.size() : n8;
+    const size_t keep16 = wnew.size() < wold.size() ? wnew.size() : wold.size();
+    int written = 0;
+    for (const Hit& h : found) {
+        bool ok;
+        if (h.wide) {
+            std::vector<wchar_t> w(wold.size() + 1, L'\0');
+            memcpy(w.data(), wnew.data(), keep16 * 2);
+            ok = wr(h.a, w.data(), (wold.size() + 1) * 2);
+        } else {
+            std::vector<char> c(n8 + 1, '\0');
+            memcpy(c.data(), new_name.data(), keep8);
+            ok = wr(h.a, c.data(), n8 + 1);
+        }
+        if (ok) ++written;
+        L("name:   %s copy @%llx %s", h.wide ? "UTF-16" : "UTF-8", (unsigned long long)h.a, ok ? "renamed" : "not writable");
     }
-    L("name: %d text pointer(s) renamed. Close and reopen the radio wheel to see it.%s", patched,
-      patched ? "" : " Nothing matched; send radio.log.");
+
+    // ... and, if the new name is longer, point references at our full-length copy.
+    int redirected = 0;
+    if (!found.empty() && new_name.size() > n8) {
+        walk([&](uintptr_t base, const uint8_t* p, size_t n, bool writable) {
+            if (!writable) return;
+            const size_t lim = (n > (1 << 20) ? (1 << 20) : n) & ~(size_t)7;
+            for (size_t i = 0; i + 8 <= lim; i += 8) {
+                uint64_t q;
+                memcpy(&q, p + i, 8);
+                for (const Hit& h : found) {
+                    if (q != h.a) continue;
+                    const uint64_t np = h.wide ? (uint64_t)(uintptr_t)gw : (uint64_t)(uintptr_t)g_name;
+                    if (wr(base + i, &np, 8)) ++redirected;
+                }
+            }
+        });
+        L("name: %d reference(s) pointed at the full-length name", redirected);
+    }
+    L("name: done: %d copies renamed. Close and reopen the radio wheel.%s", written,
+      found.empty() ? " The old name was not found: check borrowed_name in radio.ini matches what the wheel shows."
+                    : (new_name.size() > n8 && !redirected ? " (name was cut to the old name's length)" : ""));
 }
 
 } // namespace
 
-void name_patch_start(LogFn L, const std::string& new_name)
+void name_patch_start(LogFn L, const std::string& old_name, const std::string& new_name)
 {
+    if (old_name.empty() || new_name.empty() || old_name.size() > 200) return;
     if (g_running.exchange(true)) return;
-    const bool apply = !new_name.empty();
-    if (apply) {
-        if (!g_name) g_name = static_cast<char*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        if (!g_name) { L("name: alloc failed"); g_running = false; return; }
-        strncpy(g_name, new_name.c_str(), 255);
-        g_name[255] = 0;
-    }
-    std::thread([L, new_name, apply] {
-        scan(L, new_name, apply);
+    if (!g_name) g_name = static_cast<char*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!g_name) { L("name: alloc failed"); g_running = false; return; }
+    strncpy(g_name, new_name.c_str(), 255);
+    g_name[255] = 0;
+    std::thread([L, old_name, new_name] {
+        scan(L, old_name, new_name);
         g_running = false;
     }).detach();
 }

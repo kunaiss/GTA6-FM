@@ -13,6 +13,8 @@ bool wheel_inject(LogFn log);
 bool wheel_custom_on_wheel();
 // 0 = default donor logo, N = use the logo of wheel station N (1-based). Applies on next inject.
 void wheel_set_icon_slot(int slot);
+// Empty the clone's copied track lists so the game plays nothing on Custom (default on).
+void wheel_set_silence(bool on);
 bool wheel_custom_is_current();
 uintptr_t wheel_clone();
 

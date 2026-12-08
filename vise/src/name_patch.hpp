@@ -6,7 +6,7 @@
 
 namespace fm {
 
-// Background scan for the Custom station's wheel label; renames it to new_name (empty = log only).
-void name_patch_start(LogFn log, const std::string& new_name);
+// Background scan: replaces the borrowed wheel name old_name with new_name in game memory.
+void name_patch_start(LogFn log, const std::string& old_name, const std::string& new_name);
 
 } // namespace fm

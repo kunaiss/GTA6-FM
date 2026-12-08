@@ -44,6 +44,7 @@ uintptr_t g_obj = 0;
 uint8_t* g_clone = nullptr;   // 0x1000 bytes: station at +0, asset at +0x700
 bool g_built = false;
 int g_icon_slot = 0;
+bool g_silence = true;
 
 bool rd(uintptr_t a, void* out, size_t n)
 {
@@ -151,6 +152,26 @@ bool build_clone(LogFn L, uintptr_t tpl)
         if (v >= tpl && v < tpl + ST_SIZE) { v = c + (v - tpl); memcpy(g_clone + k, &v, 8); ++rebased; }
     }
 
+    // PS5 game_add_custom() resets the clone to an empty, idle station. Offsets mapped to PC using the
+    // template dumps (PS5 +0x14/+0x20/+0x120 unchanged on PC; PS5 +0x338.. and +0x370.. are 8 lower).
+    auto put32 = [&](uint32_t o, uint32_t v) { memcpy(g_clone + o, &v, 4); };
+    auto put64 = [&](uint32_t o, uint64_t v) { memcpy(g_clone + o, &v, 8); };
+    put32(0x14, 0);                                   // inline list count
+    memset(g_clone + 0x20, 0, 0x100);                 // inline list storage (+0x18 still points here)
+    put32(0x120, 10); put64(0x124, 0); put32(0x12C, 0);
+    put64(0x330, 0xFFFFFFFFull); put32(0x338, 0); put64(0x340, 0x7F); put64(0x348, 0x7F);
+    memset(g_clone + 0x350, 0, 0x10);
+    memset(g_clone + 0x368, 0, 0x38);                 // playback state after the asset pointer
+    put64(0x3A0, 0xBFF0000000000000ull);              // -1.0
+    memset(g_clone + 0x3E7, 0, 0x60A - 0x3E7);
+    put32(0x61C, 0xFFFFFFFFu);                        // no physical slot
+    if (g_silence) {
+        // Runtime track lists copied from the template (pointer + count pairs): empty them so the
+        // game has no song to stream on Custom.
+        put64(0x3C0, 0);
+        put64(0x3D8, 0);
+    }
+
     // Asset (RadioStationSettings): copy, give it the Custom hash, drop its track lists (PS5 logic).
     const uintptr_t asset = (uintptr_t)rq(tpl + ST_ASSET);
     uint8_t as[AS_MAX] = {};
@@ -175,6 +196,7 @@ bool build_clone(LogFn L, uintptr_t tpl)
 } // namespace
 
 void wheel_set_icon_slot(int slot) { g_icon_slot = slot; }
+void wheel_set_silence(bool on) { g_silence = on; }
 
 uintptr_t wheel_clone() { return g_built ? (uintptr_t)g_clone : 0; }
 
