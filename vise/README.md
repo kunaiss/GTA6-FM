@@ -20,9 +20,9 @@ It plays internet radio (MP3 streams over http or https) or your own music
 | Action | Keyboard | Controller |
 | :--- | :--- | :--- |
 | Custom radio on / off (hotkey mode) | F8 | (unset) |
-| Pause / play | Pause | RB + B |
-| Next track | End | RB + D-Pad Up |
-| Previous track (restarts the song if >3 s in) | Home | RB + D-Pad Down |
+| Pause / play | Pause | RB + X |
+| Next track | End | RB + A |
+| Previous track (restarts the song if >3 s in) | Home | RB + B |
 | Next station | Page Down | LB + D-Pad Up |
 | Previous station | Page Up | LB + D-Pad Down |
 | Volume up / down | `]` / `[` | |
@@ -46,7 +46,10 @@ game window isn't focused.
 - `mode=radio_off`: Custom plays whenever the radio wheel is set to OFF.
 
 Pause / track buttons only act while Custom is playing, so they don't clash with the game's own
-radio controls. Custom pauses when you pause the game, get out of the vehicle, or alt-tab.
+radio controls. After loading a save, the plugin tunes your car back to Custom if that was your last choice
+(remembered in `plugins/gta6-fm/state.ini`, along with Custom's music source).
+
+Custom pauses when you pause the game, get out of the vehicle, or alt-tab.
 
 ## How this differs from the PS5 version
 

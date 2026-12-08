@@ -19,5 +19,7 @@ void wheel_set_silence(bool on);
 void wheel_set_label(uint32_t label);
 bool wheel_custom_is_current();
 uintptr_t wheel_clone();
+// Custom's RadioStationSettings copy (what the game resolves the Custom hash to), or null.
+void* wheel_custom_settings();
 
 } // namespace fm

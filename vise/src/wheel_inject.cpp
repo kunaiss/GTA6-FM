@@ -207,6 +207,8 @@ void wheel_set_icon_slot(int slot) { g_icon_slot = slot; }
 void wheel_set_silence(bool on) { g_silence = on; }
 void wheel_set_label(uint32_t label) { g_label = label; }
 
+void* wheel_custom_settings() { return g_built ? g_clone + AS_OFF : nullptr; }
+
 uintptr_t wheel_clone() { return g_built ? (uintptr_t)g_clone : 0; }
 
 bool wheel_custom_on_wheel()

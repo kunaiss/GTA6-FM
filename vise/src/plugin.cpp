@@ -22,6 +22,7 @@
 #include "wheel_probe.hpp"
 #include "wheel_inject.hpp"
 #include "text_hook.hpp"
+#include "meta_hook.hpp"
 
 #include <vise_game.hpp>
 
@@ -91,9 +92,9 @@ struct Config {
     int  key_next_track = VK_END, key_prev_track = VK_HOME, key_probe = VK_F7;
     int  key_vol_up = VK_OEM_6, key_vol_down = VK_OEM_4;
     WORD pad_toggle = 0;   // not needed in wheel mode
-    WORD pad_pause = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_B;
-    WORD pad_next_track = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_UP;
-    WORD pad_prev_track = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_DOWN;
+    WORD pad_pause = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_X;
+    WORD pad_next_track = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_A;
+    WORD pad_prev_track = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_B;
     WORD pad_next = XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_DPAD_UP;
     WORD pad_prev = XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_DPAD_DOWN;
     WORD pad_probe = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_BACK;
@@ -142,9 +143,9 @@ const char kDefaultIni[] =
     "; Controller (XInput): RB LB A B X Y UP DOWN LEFT RIGHT BACK START LS RS joined with +\n"
 "; (toggle is only needed in hotkey mode, e.g. pad_toggle=LB+B)\n"
     "pad_toggle=\n"
-    "pad_pause=RB+B\n"
-    "pad_next_track=RB+UP\n"
-    "pad_prev_track=RB+DOWN\n"
+    "pad_pause=RB+X\n"
+    "pad_next_track=RB+A\n"
+    "pad_prev_track=RB+B\n"
     "pad_next=LB+UP\n"
     "pad_prev=LB+DOWN\n"
     "pad_probe=RB+BACK\n"
@@ -388,6 +389,31 @@ void scan_music(const std::wstring& dir, std::vector<std::wstring>& out, int dep
     FindClose(h);
 }
 
+void save_state()
+{
+    if (g_state_path.empty()) return;
+    if (FILE* f = _wfopen(g_state_path.c_str(), L"wb")) {
+        fprintf(f, "; GTA6-FM state (written by the plugin)\nlast_custom=%d\ncustom_station=%d\n", g_last_custom ? 1 : 0,
+                g_saved_station);
+        fclose(f);
+    }
+}
+
+void load_state()
+{
+    std::string text;
+    if (!read_text(g_state_path, text)) return;
+    for_each_line(text, [](const std::string& raw) {
+        const std::string line = trim(raw);
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos || line[0] == ';') return;
+        const std::string k = upper(trim(line.substr(0, eq)));
+        const int v = atoi(line.c_str() + eq + 1);
+        if (k == "LAST_CUSTOM") g_last_custom = v != 0;
+        else if (k == "CUSTOM_STATION") g_saved_station = v;
+    });
+}
+
 // ---- input -------------------------------------------------------------------------------
 using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 XInputGetStateFn g_xinput = nullptr;
@@ -445,6 +471,12 @@ bool g_game_paused = false;            // pause menu (game timer stopped)
 int32_t g_last_game_timer = 0;
 double g_timer_still = 0.0;            // real seconds the game timer has not moved
 int g_wheel_fails = 0;
+// Remembered between game sessions in state.ini
+std::wstring g_state_path;
+bool g_last_custom = false;            // the player's last radio choice was Custom
+int g_saved_station = -1;              // Custom's source (Local Music / stream index)
+bool g_restore_pending = true;         // tune back to Custom after a load
+double g_restore_wait = 0.0;
 int g_text_state = 0;                  // 0 = hook not installed, 1 = waiting for template, 2 = done
 int g_text_tries = 0;
 constexpr uint32_t kTemplateLabel = 0xFD094486u;   // a real label, only read as a model
@@ -488,6 +520,11 @@ void VISE_CALL on_tick(void*, double dt)
     {
         const int32_t gt = inv.call<int32_t>(N::MISC::GET_GAME_TIMER);
         const float ft = inv.call<float>(N::MISC::GET_FRAME_TIME);
+        if (gt + 5000 < g_last_game_timer) {   // game timer went back: a save was (re)loaded
+            g_restore_pending = true;
+            g_restore_wait = 0.0;
+            logf("gta6-fm: new game session detected");
+        }
         if (gt == g_last_game_timer) g_timer_still += dt; else g_timer_still = 0.0;
         g_last_game_timer = gt;
         const bool paused = ft <= 0.0f || g_timer_still > 0.15;
@@ -527,8 +564,8 @@ void VISE_CALL on_tick(void*, double dt)
         logf("gta6-fm: Custom radio %s", g_custom_on ? "ON" : "OFF");
         if (g_custom_on) announce();
     }
-    if (k_next) { g_engine.next_station(); announce(); }
-    if (k_prev) { g_engine.prev_station(); announce(); }
+    if (k_next) { g_engine.next_station(); announce(); g_saved_station = g_engine.station_index(); save_state(); }
+    if (k_prev) { g_engine.prev_station(); announce(); g_saved_station = g_engine.station_index(); save_state(); }
     const bool custom_selected_prev = g_active || g_user_paused;
     if (k_pause && custom_selected_prev) { g_user_paused = !g_user_paused; logf("gta6-fm: %s", g_user_paused ? "paused" : "playing"); }
     if (k_ntrack && custom_selected_prev) { g_engine.next_track(); logf("gta6-fm: next track"); }
@@ -553,6 +590,7 @@ void VISE_CALL on_tick(void*, double dt)
         logf("gta6-fm: custom_text=0, Custom uses a borrowed name");
     }
     if (g_cfg.wheel_mode && g_text_state == 0) {
+        fm::meta_hook_install(&logf);
         g_text_state = fm::text_hook_install(&logf, kTemplateLabel) ? 1 : 2;
         fm::wheel_set_label(kTemplateLabel);   // fallback until our own label works
     }
@@ -581,7 +619,10 @@ void VISE_CALL on_tick(void*, double dt)
         if (g_wheel_retry <= 0.0) {
             g_wheel_retry = 2.0;
             if (!fm::wheel_custom_on_wheel()) {
-                if (fm::wheel_inject(&logf)) g_wheel_fails = 0;
+                if (fm::wheel_inject(&logf)) {
+                    g_wheel_fails = 0;
+                    fm::meta_hook_set_custom_settings(fm::wheel_custom_settings());
+                }
                 else if (in_vehicle && ++g_wheel_fails == 5)
                     logf("gta6-fm: wheel injection gave up; the toggle key still works");
             }
@@ -599,6 +640,27 @@ void VISE_CALL on_tick(void*, double dt)
                 g_last_station_hash = h;
             }
             selected = h == fm::kCustomHash || g_custom_on;
+            // Remember the player's choice (0 = radio still starting / off: ignored).
+            if (h != 0 && !g_restore_pending && (h == fm::kCustomHash) != g_last_custom) {
+                g_last_custom = h == fm::kCustomHash;
+                save_state();
+            }
+            // After a load: if Custom was the last choice, tune this car back to it once.
+            if (g_restore_pending) {
+                if (!g_last_custom) {
+                    g_restore_pending = false;
+                } else if (fm::wheel_custom_on_wheel()) {
+                    g_restore_wait += dt;
+                    if (h == fm::kCustomHash) {
+                        g_restore_pending = false;
+                        logf("gta6-fm: the game restored Custom by itself");
+                    } else if (g_restore_wait > 1.5) {
+                        const bool ok = inv.call<bool>(N::AUDIO::_CHANGE_ENTITY_RADIO_STATION, veh, fm::kCustomHash, true, false);
+                        logf("gta6-fm: restoring Custom after load: %s", ok ? "ok" : "FAILED");
+                        g_restore_pending = false;
+                    }
+                }
+            }
 
         }
     } else if (g_cfg.radio_off_mode) {
@@ -701,7 +763,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return VISE_OK;
     }
 
-    g_engine.start(&logf, std::move(stations), std::move(files), g_cfg.shuffle, g_cfg.volume, g_cfg.start_station);
+    g_state_path = dir + L"\\state.ini";
+    load_state();
+    const int first = (g_saved_station >= 0 && g_saved_station < (int)stations.size()) ? g_saved_station : g_cfg.start_station;
+    g_engine.start(&logf, std::move(stations), std::move(files), g_cfg.shuffle, g_cfg.volume, first);
+    logf("gta6-fm: remembered: last choice %s, Custom source %d", g_last_custom ? "Custom" : "another station", first + 1);
     g_engine_started = true;
 
     if (api.register_tick(&on_tick, nullptr, &g_tick) == VISE_OK) {
