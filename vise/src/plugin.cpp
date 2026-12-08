@@ -389,6 +389,13 @@ void scan_music(const std::wstring& dir, std::vector<std::wstring>& out, int dep
     FindClose(h);
 }
 
+// Remembered between game sessions in state.ini
+std::wstring g_state_path;
+bool g_last_custom = false;            // the player's last radio choice was Custom
+int g_saved_station = -1;              // Custom's source (Local Music / stream index)
+bool g_restore_pending = true;         // tune back to Custom after a load
+double g_restore_wait = 0.0;
+
 void save_state()
 {
     if (g_state_path.empty()) return;
@@ -471,12 +478,6 @@ bool g_game_paused = false;            // pause menu (game timer stopped)
 int32_t g_last_game_timer = 0;
 double g_timer_still = 0.0;            // real seconds the game timer has not moved
 int g_wheel_fails = 0;
-// Remembered between game sessions in state.ini
-std::wstring g_state_path;
-bool g_last_custom = false;            // the player's last radio choice was Custom
-int g_saved_station = -1;              // Custom's source (Local Music / stream index)
-bool g_restore_pending = true;         // tune back to Custom after a load
-double g_restore_wait = 0.0;
 int g_text_state = 0;                  // 0 = hook not installed, 1 = waiting for template, 2 = done
 int g_text_tries = 0;
 constexpr uint32_t kTemplateLabel = 0xFD094486u;   // a real label, only read as a model
