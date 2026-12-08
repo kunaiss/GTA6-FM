@@ -1,0 +1,551 @@
+// plugin.cpp  --  GTA6-FM for VISE (GTA VI 1.0.2.1, PC runners)
+//
+// Port of mastersword64/GTA6-FM (PS5 payload) to a VISE .asi plugin.
+//
+// What changed from the PS5 version and why:
+//   * PS5 game hooks (radio-wheel clone, silent-audio cave, name-capture cave, pad reads) used
+//     hard-coded PPSA38500 eboot addresses. PC runners execute the Xbox build of 1.0.2.1, where
+//     every one of those addresses is different, so none of them are used here.
+//   * Instead the game side uses VISE's verified natives:
+//       PLAYER_PED_ID / GET_VEHICLE_PED_IS_USING   -> "am I in a vehicle"
+//       AUDIO::_SET_ENTITY_RADIO_VOLUME (h,f32,b)  -> silence the car radio while Custom plays
+//       AUDIO::_GET_PLAYER_RADIO_STATION_HASH (->u32) -> optional "Radio Off = Custom" mode
+//   * Audio plays straight from the game process (waveOut), see radio_engine.cpp.
+//
+// Files (created on first run next to the plugin):   plugins\gta6-fm\
+//   radio.ini     settings + key/button bindings
+//   stations.txt  Name=URL per line (http or https, MP3 streams, .m3u/.pls links ok)
+//   music\        your own mp3 / flac / wav / ogg files (sub-folders scanned)
+//   radio.log     this plugin's log (also mirrored into vise.log)
+
+#include "radio_engine.hpp"
+
+#include <vise_game.hpp>
+
+#include <windows.h>
+#include <xinput.h>
+
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <iterator>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace {
+
+namespace N = vise::natives;
+
+// ---- logging (thread-safe; worker thread lines are forwarded to vise.log from the tick) ------
+vise::Host g_host(nullptr);
+std::mutex g_log_mx;
+std::deque<std::string> g_log_queue;
+FILE* g_log_file = nullptr;
+
+void logf(const char* fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    std::lock_guard<std::mutex> lk(g_log_mx);
+    if (g_log_file) {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        std::fprintf(g_log_file, "[%02d:%02d:%02d] %s\n", t.wHour, t.wMinute, t.wSecond, buf);
+        std::fflush(g_log_file);
+    }
+    if (g_log_queue.size() < 256) g_log_queue.emplace_back(buf);
+}
+
+void flush_log_to_host()
+{
+    std::deque<std::string> q;
+    {
+        std::lock_guard<std::mutex> lk(g_log_mx);
+        q.swap(g_log_queue);
+    }
+    for (auto& s : q) g_host.log(VISE_LOG_INFO, s);
+}
+
+// ---- config ------------------------------------------------------------------------------
+struct Config {
+    bool radio_off_mode = false;     // mode=radio_off
+    bool mute_game_radio = true;
+    bool shuffle = true;
+    int  volume = 35;
+    int  start_station = 0;
+    bool pause_unfocused = true;
+    int  key_toggle = VK_F8, key_next = VK_NEXT, key_prev = VK_PRIOR, key_skip = VK_END;
+    int  key_vol_up = VK_OEM_6, key_vol_down = VK_OEM_4;
+    WORD pad_toggle = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_DOWN;
+    WORD pad_next = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_RIGHT;
+    WORD pad_prev = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_UP;
+    WORD pad_skip = 0;
+};
+
+const char kDefaultIni[] =
+    "; GTA6-FM for VISE - settings\n"
+    ";\n"
+    "; mode = hotkey     press the toggle key/button in a vehicle to switch the Custom radio on/off\n"
+    "; mode = radio_off  Custom plays whenever the game radio is set to OFF on the radio wheel\n"
+    "mode=hotkey\n"
+    "; hotkey mode: silence the car's own radio while Custom is on\n"
+    "mute_game_radio=1\n"
+    "shuffle=1\n"
+    "volume=35\n"
+    "; 0 = first station (Local Music if music\\ has files)\n"
+    "start_station=0\n"
+    "pause_when_unfocused=1\n"
+    ";\n"
+    "; Keyboard: F1-F12, PGUP, PGDN, HOME, END, INSERT, DELETE, NUMPLUS, NUMMINUS, a letter/digit,\n"
+    "; [ ] - = , or a hex virtual-key code like 0x77. Leave empty to disable.\n"
+    "key_toggle=F8\n"
+    "key_next=PGDN\n"
+    "key_prev=PGUP\n"
+    "key_skip=END\n"
+    "key_vol_up=]\n"
+    "key_vol_down=[\n"
+    ";\n"
+    "; Controller (XInput): RB LB A B X Y UP DOWN LEFT RIGHT BACK START LS RS joined with +\n"
+    "; (RB+LEFT is left free because it opens the VISE menu by default.)\n"
+    "pad_toggle=RB+DOWN\n"
+    "pad_next=RB+RIGHT\n"
+    "pad_prev=RB+UP\n"
+    "pad_skip=\n";
+
+std::string trim(std::string s)
+{
+    const size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return {};
+    const size_t b = s.find_last_not_of(" \t\r\n");
+    s = s.substr(a, b - a + 1);
+    const size_t c = s.find(" ;");
+    if (c != std::string::npos) s = trim(s.substr(0, c));
+    return s;
+}
+
+std::string upper(std::string s)
+{
+    for (auto& c : s) c = (char)toupper((unsigned char)c);
+    return s;
+}
+
+int parse_key(std::string v)
+{
+    v = upper(trim(v));
+    if (v.empty()) return 0;
+    if (v.rfind("0X", 0) == 0) return (int)strtol(v.c_str(), nullptr, 16);
+    if (v[0] == 'F' && v.size() >= 2 && isdigit((unsigned char)v[1])) {
+        const int n = atoi(v.c_str() + 1);
+        if (n >= 1 && n <= 24) return VK_F1 + n - 1;
+    }
+    struct { const char* n; int vk; } names[] = {
+        {"PGUP", VK_PRIOR}, {"PAGEUP", VK_PRIOR}, {"PGDN", VK_NEXT}, {"PAGEDOWN", VK_NEXT},
+        {"HOME", VK_HOME}, {"END", VK_END}, {"INSERT", VK_INSERT}, {"DELETE", VK_DELETE},
+        {"NUMPLUS", VK_ADD}, {"NUMMINUS", VK_SUBTRACT}, {"[", VK_OEM_4}, {"]", VK_OEM_6},
+        {"-", VK_OEM_MINUS}, {"=", VK_OEM_PLUS}, {",", VK_OEM_COMMA}, {".", VK_OEM_PERIOD},
+    };
+    for (auto& n : names)
+        if (v == n.n) return n.vk;
+    if (v.size() == 1 && isalnum((unsigned char)v[0])) return v[0];
+    return 0;
+}
+
+WORD parse_pad(std::string v)
+{
+    v = upper(trim(v));
+    WORD bits = 0;
+    size_t pos = 0;
+    while (pos <= v.size()) {
+        size_t e = v.find('+', pos);
+        if (e == std::string::npos) e = v.size();
+        const std::string t = trim(v.substr(pos, e - pos));
+        pos = e + 1;
+        struct { const char* n; WORD b; } names[] = {
+            {"RB", XINPUT_GAMEPAD_RIGHT_SHOULDER}, {"LB", XINPUT_GAMEPAD_LEFT_SHOULDER},
+            {"A", XINPUT_GAMEPAD_A}, {"B", XINPUT_GAMEPAD_B}, {"X", XINPUT_GAMEPAD_X}, {"Y", XINPUT_GAMEPAD_Y},
+            {"UP", XINPUT_GAMEPAD_DPAD_UP}, {"DOWN", XINPUT_GAMEPAD_DPAD_DOWN},
+            {"LEFT", XINPUT_GAMEPAD_DPAD_LEFT}, {"RIGHT", XINPUT_GAMEPAD_DPAD_RIGHT},
+            {"BACK", XINPUT_GAMEPAD_BACK}, {"START", XINPUT_GAMEPAD_START},
+            {"LS", XINPUT_GAMEPAD_LEFT_THUMB}, {"RS", XINPUT_GAMEPAD_RIGHT_THUMB},
+        };
+        for (auto& n : names)
+            if (t == n.n) bits |= n.b;
+    }
+    return bits;
+}
+
+bool read_text(const std::wstring& path, std::string& out)
+{
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return false;
+    char buf[4096];
+    size_t r;
+    out.clear();
+    while ((r = fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, r);
+    fclose(f);
+    if (out.size() >= 3 && (unsigned char)out[0] == 0xEF && (unsigned char)out[1] == 0xBB && (unsigned char)out[2] == 0xBF)
+        out.erase(0, 3);
+    return true;
+}
+
+void write_text_if_missing(const std::wstring& path, const char* text)
+{
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    if (FILE* f = _wfopen(path.c_str(), L"wb")) {
+        fputs(text, f);
+        fclose(f);
+    }
+}
+
+template <typename F>
+void for_each_line(const std::string& text, F&& fn)
+{
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t e = text.find('\n', pos);
+        if (e == std::string::npos) e = text.size();
+        std::string line = text.substr(pos, e - pos);
+        pos = e + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        fn(line);
+    }
+}
+
+Config load_config(const std::wstring& path)
+{
+    Config c;
+    std::string text;
+    if (!read_text(path, text)) return c;
+    for_each_line(text, [&](const std::string& raw) {
+        const std::string line = trim(raw);
+        if (line.empty() || line[0] == ';' || line[0] == '#') return;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) return;
+        const std::string k = upper(trim(line.substr(0, eq)));
+        const std::string v = trim(line.substr(eq + 1));
+        if (k == "MODE") c.radio_off_mode = upper(v) == "RADIO_OFF";
+        else if (k == "MUTE_GAME_RADIO") c.mute_game_radio = atoi(v.c_str()) != 0;
+        else if (k == "SHUFFLE") c.shuffle = atoi(v.c_str()) != 0;
+        else if (k == "VOLUME") c.volume = atoi(v.c_str());
+        else if (k == "START_STATION") c.start_station = atoi(v.c_str());
+        else if (k == "PAUSE_WHEN_UNFOCUSED") c.pause_unfocused = atoi(v.c_str()) != 0;
+        else if (k == "KEY_TOGGLE") c.key_toggle = parse_key(v);
+        else if (k == "KEY_NEXT") c.key_next = parse_key(v);
+        else if (k == "KEY_PREV") c.key_prev = parse_key(v);
+        else if (k == "KEY_SKIP") c.key_skip = parse_key(v);
+        else if (k == "KEY_VOL_UP") c.key_vol_up = parse_key(v);
+        else if (k == "KEY_VOL_DOWN") c.key_vol_down = parse_key(v);
+        else if (k == "PAD_TOGGLE") c.pad_toggle = parse_pad(v);
+        else if (k == "PAD_NEXT") c.pad_next = parse_pad(v);
+        else if (k == "PAD_PREV") c.pad_prev = parse_pad(v);
+        else if (k == "PAD_SKIP") c.pad_skip = parse_pad(v);
+    });
+    return c;
+}
+
+std::wstring widen(const std::string& s)
+{
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), w.data(), n);
+    return w;
+}
+
+std::string narrow(const std::wstring& w)
+{
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+std::vector<fm::Station> load_stations(const std::wstring& path)
+{
+    std::vector<fm::Station> out;
+    std::string text;
+    if (!read_text(path, text)) return out;
+    for_each_line(text, [&](const std::string& raw) {
+        const std::string line = trim(raw);
+        if (line.empty() || line[0] == '#' || line[0] == ';') return;
+        // Name=URL  (split at the '=' that precedes "http")
+        const size_t h = line.find("=http");
+        if (h == std::string::npos) return;
+        fm::Station s;
+        s.name = widen(trim(line.substr(0, h)));
+        s.url = trim(line.substr(h + 1));
+        if (!s.name.empty()) out.push_back(std::move(s));
+    });
+    return out;
+}
+
+void scan_music(const std::wstring& dir, std::vector<std::wstring>& out, int depth = 0)
+{
+    if (depth > 6 || out.size() > 20000) return;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        const std::wstring name = fd.cFileName;
+        if (name == L"." || name == L"..") continue;
+        const std::wstring full = dir + L"\\" + name;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            scan_music(full, out, depth + 1);
+            continue;
+        }
+        std::wstring l = name;
+        for (auto& c : l) c = (wchar_t)towlower(c);
+        for (const wchar_t* ext : {L".mp3", L".flac", L".wav", L".ogg"}) {
+            const size_t n = wcslen(ext);
+            if (l.size() > n && l.compare(l.size() - n, n, ext) == 0) { out.push_back(full); break; }
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+// ---- input -------------------------------------------------------------------------------
+using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+XInputGetStateFn g_xinput = nullptr;
+
+bool game_focused()
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    return pid == GetCurrentProcessId();
+}
+
+struct EdgeKeys {
+    bool prev[256] = {};
+    bool pressed(int vk, bool focused)
+    {
+        if (vk <= 0 || vk > 255) return false;
+        const bool down = focused && (GetAsyncKeyState(vk) & 0x8000) != 0;
+        const bool e = down && !prev[vk];
+        prev[vk] = down;
+        return e;
+    }
+};
+
+WORD g_pad_prev = 0;
+WORD g_pad_now = 0;
+
+void poll_pad()
+{
+    g_pad_prev = g_pad_now;
+    g_pad_now = 0;
+    if (!g_xinput) return;
+    for (DWORD i = 0; i < 4; ++i) {
+        XINPUT_STATE st{};
+        if (g_xinput(i, &st) == ERROR_SUCCESS) { g_pad_now = st.Gamepad.wButtons; return; }
+    }
+}
+
+bool pad_combo(WORD combo)
+{
+    if (!combo) return false;
+    return (g_pad_now & combo) == combo && (g_pad_prev & combo) != combo;
+}
+
+// ---- state ---------------------------------------------------------------------------------
+Config g_cfg;
+fm::RadioEngine g_engine;
+bool g_engine_started = false;
+vise_handle_t g_tick{};
+bool g_tick_registered = false;
+EdgeKeys g_keys;
+
+bool g_custom_on = false;              // hotkey mode toggle
+bool g_active = false;                 // Custom audio currently playing
+vise::NativeHandle g_muted_veh{};      // vehicle whose radio we silenced
+double g_mute_timer = 0.0;
+uint32_t g_last_station_hash = 0xFFFFFFFFu;
+bool g_logged_mute_result = false;
+
+constexpr uint32_t kRadioOffHash = 0x077E9145u;   // joaat("OFF"), per VISE RE docs
+
+bool same(const vise::NativeHandle& a, const vise::NativeHandle& b) { return a.lo == b.lo && a.hi == b.hi; }
+
+void set_vehicle_radio_volume(const vise::game::NativeInvoker& inv, const vise::NativeHandle& veh, float v)
+{
+    if (!veh.valid()) return;
+    const auto r = inv.try_call<bool>(N::AUDIO::_SET_ENTITY_RADIO_VOLUME, veh, v, true);
+    if (!g_logged_mute_result || v > 0.5f) {
+        logf("gta6-fm: _SET_ENTITY_RADIO_VOLUME(%.1f) -> %s", v, r.has_value() ? (*r ? "true" : "false") : "call failed");
+        g_logged_mute_result = true;
+    }
+}
+
+void announce()
+{
+    const int i = g_engine.station_index();
+    logf("gta6-fm: station %d/%zu: %s (volume %d)", i + 1, g_engine.station_count(),
+         narrow(g_engine.station_name(i)).c_str(), g_engine.volume());
+}
+
+void VISE_CALL on_tick(void*, double dt)
+{
+    flush_log_to_host();
+    if (!g_engine_started) return;
+
+    const vise::game::NativeInvoker inv(g_host);
+    const bool focused = game_focused();
+    poll_pad();
+
+    // Vehicle state through natives.
+    vise::NativeHandle veh{};
+    const auto ped = inv.call<vise::NativeHandle>(N::PLAYER::PLAYER_PED_ID);
+    if (ped.valid()) veh = inv.call<vise::NativeHandle>(N::PED::GET_VEHICLE_PED_IS_USING, ped, false);
+    const bool in_vehicle = veh.valid();
+
+    // Input.
+    const bool k_toggle = g_keys.pressed(g_cfg.key_toggle, focused) || pad_combo(g_cfg.pad_toggle);
+    const bool k_next = g_keys.pressed(g_cfg.key_next, focused) || pad_combo(g_cfg.pad_next);
+    const bool k_prev = g_keys.pressed(g_cfg.key_prev, focused) || pad_combo(g_cfg.pad_prev);
+    const bool k_skip = g_keys.pressed(g_cfg.key_skip, focused) || pad_combo(g_cfg.pad_skip);
+    const bool k_up = g_keys.pressed(g_cfg.key_vol_up, focused);
+    const bool k_down = g_keys.pressed(g_cfg.key_vol_down, focused);
+
+    if (k_toggle && !g_cfg.radio_off_mode) {
+        g_custom_on = !g_custom_on;
+        logf("gta6-fm: Custom radio %s", g_custom_on ? "ON" : "OFF");
+        if (g_custom_on) announce();
+    }
+    if (k_next) { g_engine.next_station(); announce(); }
+    if (k_prev) { g_engine.prev_station(); announce(); }
+    if (k_skip) { g_engine.skip_track(); logf("gta6-fm: skip"); }
+    if (k_up) { g_engine.change_volume(5); logf("gta6-fm: volume %d", g_engine.volume()); }
+    if (k_down) { g_engine.change_volume(-5); logf("gta6-fm: volume %d", g_engine.volume()); }
+
+    // Is Custom selected?
+    bool selected = false;
+    if (g_cfg.radio_off_mode) {
+        if (in_vehicle) {
+            const uint32_t h = inv.call<uint32_t>(N::AUDIO::_GET_PLAYER_RADIO_STATION_HASH);
+            if (h != g_last_station_hash) {
+                logf("gta6-fm: game radio station hash %08X%s", h, h == kRadioOffHash ? " (OFF -> Custom)" : "");
+                g_last_station_hash = h;
+            }
+            selected = h == kRadioOffHash;
+        }
+    } else {
+        selected = g_custom_on;
+    }
+
+    const bool active = selected && in_vehicle && (focused || !g_cfg.pause_unfocused);
+    if (active != g_active) {
+        g_active = active;
+        g_engine.set_playing(active);
+    }
+
+    // Keep the car's own radio silent while Custom plays (hotkey mode).
+    const bool want_mute = !g_cfg.radio_off_mode && g_cfg.mute_game_radio && selected && in_vehicle;
+    if (g_muted_veh.valid() && (!want_mute || !same(g_muted_veh, veh))) {
+        set_vehicle_radio_volume(inv, g_muted_veh, 1.0f);
+        g_muted_veh = {};
+    }
+    if (want_mute) {
+        g_mute_timer -= dt;
+        if (!same(g_muted_veh, veh) || g_mute_timer <= 0.0) {
+            set_vehicle_radio_volume(inv, veh, 0.0f);
+            g_muted_veh = veh;
+            g_mute_timer = 1.0;   // re-apply every second in case the game resets it
+        }
+    }
+}
+
+std::wstring module_dir()
+{
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&module_dir), &self);
+    wchar_t buf[MAX_PATH * 2] = {};
+    GetModuleFileNameW(self, buf, (DWORD)std::size(buf));
+    std::wstring p = buf;
+    const size_t s = p.find_last_of(L"\\/");
+    return s == std::wstring::npos ? L"." : p.substr(0, s);
+}
+
+} // namespace
+
+#include "default_stations.inc"
+
+VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+{
+    const vise::Host api(host);
+    if (const auto status = api.check(); status != VISE_OK) return status;
+    if (const auto status = vise::fill_info(info, "gta6-fm", "1.0.0", "mastersword64 (PS5), VISE port"); status != VISE_OK)
+        return status;
+    g_host = api;
+
+    const std::wstring dir = module_dir() + L"\\gta6-fm";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    CreateDirectoryW((dir + L"\\music").c_str(), nullptr);
+    write_text_if_missing(dir + L"\\radio.ini", kDefaultIni);
+    write_text_if_missing(dir + L"\\stations.txt", kDefaultStations);
+    g_log_file = _wfopen((dir + L"\\radio.log").c_str(), L"w");
+
+    g_cfg = load_config(dir + L"\\radio.ini");
+
+    std::vector<std::wstring> files;
+    scan_music(dir + L"\\music", files);
+    std::vector<fm::Station> stations;
+    if (!files.empty()) stations.push_back({L"Local Music", ""});
+    for (auto& s : load_stations(dir + L"\\stations.txt")) stations.push_back(std::move(s));
+
+    logf("gta6-fm: %zu local files, %zu stations, mode=%s, data folder %s", files.size(), stations.size(),
+         g_cfg.radio_off_mode ? "radio_off" : "hotkey", narrow(dir).c_str());
+
+    if (HMODULE xi = LoadLibraryW(L"xinput1_4.dll"))
+        g_xinput = reinterpret_cast<XInputGetStateFn>(GetProcAddress(xi, "XInputGetState"));
+
+    if (!api.has_natives()) {
+        logf("gta6-fm: host has no natives capability; plugin idle");
+        flush_log_to_host();
+        return VISE_OK;
+    }
+    if (!api.has_capability("script_tick")) {
+        logf("gta6-fm: host has no script_tick capability; plugin idle");
+        flush_log_to_host();
+        return VISE_OK;
+    }
+    if (stations.empty()) {
+        logf("gta6-fm: no stations and no music files; add some to %s", narrow(dir).c_str());
+        flush_log_to_host();
+        return VISE_OK;
+    }
+
+    g_engine.start(&logf, std::move(stations), std::move(files), g_cfg.shuffle, g_cfg.volume, g_cfg.start_station);
+    g_engine_started = true;
+
+    if (api.register_tick(&on_tick, nullptr, &g_tick) == VISE_OK) {
+        g_tick_registered = true;
+        logf("gta6-fm: ready. %s", g_cfg.radio_off_mode
+                                      ? "Set the radio wheel to OFF in a vehicle to hear Custom."
+                                      : "In a vehicle press the toggle key (default F8 / RB+D-Pad Down).");
+    }
+    flush_log_to_host();
+    return VISE_OK;
+}
+
+VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
+{
+    if (g_host.get() != host) return;
+    if (g_tick_registered) g_host.unregister_tick(g_tick);
+    g_tick_registered = false;
+    if (g_muted_veh.valid()) {
+        const vise::game::NativeInvoker inv(g_host);
+        set_vehicle_radio_volume(inv, g_muted_veh, 1.0f);
+        g_muted_veh = {};
+    }
+    if (g_engine_started) g_engine.stop();
+    g_engine_started = false;
+    flush_log_to_host();
+    if (g_log_file) { fclose(g_log_file); g_log_file = nullptr; }
+    g_host = vise::Host(nullptr);
+}

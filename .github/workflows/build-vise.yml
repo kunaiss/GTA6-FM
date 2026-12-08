@@ -1,0 +1,50 @@
+name: build-vise
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "vise/**"
+      - "src/third_party/**"
+      - "stations.txt"
+      - ".github/workflows/build-vise.yml"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get VISE SDK
+        uses: actions/checkout@v4
+        with:
+          repository: letilav0/VISE
+          path: vise-sdk-src
+
+      - name: Install VISE SDK
+        run: |
+          cmake -S vise-sdk-src -B build/sdk
+          cmake --install build/sdk --prefix "${{ github.workspace }}/sdk-install"
+
+      - name: Configure
+        run: >
+          cmake -S vise -B build/mod -A x64
+          -DCMAKE_PREFIX_PATH="${{ github.workspace }}/sdk-install"
+          -DVISE_ROOT="${{ github.workspace }}/vise-sdk-src"
+
+      - name: Build
+        run: cmake --build build/mod --config Release --parallel 4
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/plugins/gta6-fm/music | Out-Null
+          Copy-Item (Get-ChildItem -Recurse build/mod -Filter gta6-fm.asi | Select-Object -First 1).FullName package/plugins/
+          Copy-Item vise/README.md package/GTA6-FM-README.md
+          Get-ChildItem -Recurse package | ForEach-Object FullName
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gta6-fm-vise
+          path: package/
+          if-no-files-found: error
