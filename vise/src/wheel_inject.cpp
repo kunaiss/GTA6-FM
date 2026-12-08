@@ -37,13 +37,14 @@ constexpr uint32_t O_CHANGE = 0x978, O_CUR = 0xF60;
 constexpr uint32_t ST_SIZE = 0x668;     // PS5 0x670, minus the 8-byte shift seen on PC
 constexpr uint32_t ST_ASSET = 0x360;
 constexpr uint32_t AS_OFF = 0x700, AS_MAX = 0x400;
-constexpr uint32_t UI_SLOT = 0xFD094486u;    // name/icon entry the PS5 mod borrows
 constexpr uint32_t ICON_DONOR = 0x914C61B6u;
 
 uintptr_t g_obj = 0;
 uint8_t* g_clone = nullptr;   // 0x1000 bytes: station at +0, asset at +0x700
 bool g_built = false;
 int g_icon_slot = 0;
+uint32_t g_label = 0xFD094486u;   // text label for Custom's name (set by the plugin)
+uint8_t* g_tab = nullptr;
 bool g_silence = true;
 
 bool rd(uintptr_t a, void* out, size_t n)
@@ -89,49 +90,56 @@ bool find_object(LogFn L)
     return true;
 }
 
-// PS5 game_ui_entry(): make the wheel show a name/icon for the Custom hash by re-labelling the
-// fd094486 entry (a station that is never on the wheel) and giving it the donor icon.
+// Custom's own name/logo record in the wheel's UI table ({station hash, text label, logo, 0}).
+// The PS5 mod re-labelled the fd094486 (Thrillbilly) record instead; this appends a new one so
+// every existing record stays exactly as the game made it.
 void ui_entry(LogFn L, uint32_t wheel)
 {
     const uintptr_t tab = (uintptr_t)rq(g_obj + O_TAB);
-    uint16_t cnt = 0;
+    uint16_t cnt = 0, cap = 0;
     rd(g_obj + O_TAB_CNT, &cnt, 2);
-    if (!tab || !cnt || cnt > 64) { L("wheel: ui table not as expected (%u)", cnt); return; }
-    for (uint32_t i = 0; i < wheel; ++i)
-        if (station_hash((uintptr_t)rq(g_obj + O_LIST + 8ull * i)) == UI_SLOT) {
-            L("wheel: fd094486 is on the wheel, leaving ui table alone");
-            return;
-        }
-    uint64_t donor_icon = 0;
-    if (g_icon_slot > 0 && (uint32_t)g_icon_slot < wheel) {
-        // Logo of a chosen wheel station.
-        const uint32_t want = station_hash((uintptr_t)rq(g_obj + O_LIST + 8ull * (g_icon_slot - 1)));
-        for (uint16_t i = 0; i < cnt && want; ++i)
-            if (rd32(tab + i * 0x18u) == want) { donor_icon = rq(tab + i * 0x18u + 8); break; }
-        L("wheel: using the logo of wheel station %d (%08X)%s", g_icon_slot, want, donor_icon ? "" : " - not found");
-    } else {
-        for (uint16_t i = 0; i < cnt; ++i)
-            if (rd32(tab + i * 0x18u) == ICON_DONOR) { donor_icon = rq(tab + i * 0x18u + 8); break; }
-        for (uint32_t i = 0; i < wheel && donor_icon; ++i)
-            if (station_hash((uintptr_t)rq(g_obj + O_LIST + 8ull * i)) == ICON_DONOR) donor_icon = 0;
-    }
+    rd(g_obj + O_TAB_CNT + 2, &cap, 2);
+    if (!tab || !cnt || cnt > 200) { L("wheel: ui table not as expected (%u)", cnt); return; }
+
+    // Logo: copied by value from another record (that record is not changed).
+    uint64_t logo = 0;
+    uint32_t want = ICON_DONOR;
+    if (g_icon_slot > 0 && (uint32_t)g_icon_slot < wheel)
+        want = station_hash((uintptr_t)rq(g_obj + O_LIST + 8ull * (g_icon_slot - 1)));
+    for (uint16_t i = 0; i < cnt; ++i)
+        if (rd32(tab + i * 0x18u) == want) { logo = rq(tab + i * 0x18u + 8); break; }
 
     for (uint16_t i = 0; i < cnt; ++i)
         if (rd32(tab + i * 0x18u) == kCustomHash) {
-            if (donor_icon) wr(tab + i * 0x18u + 8, &donor_icon, 8);
-            L("wheel: ui entry already present (%u), logo refreshed", i);
+            const uint32_t lbl = g_label;
+            wr(tab + i * 0x18u + 4, &lbl, 4);
+            if (logo) wr(tab + i * 0x18u + 8, &logo, 8);
+            L("wheel: Custom ui record already present (%u), refreshed", i);
             return;
         }
-    for (uint16_t i = 0; i < cnt; ++i) {
-        if (rd32(tab + i * 0x18u) != UI_SLOT) continue;
-        const uint32_t ne[2] = {kCustomHash, UI_SLOT};
-        bool ok = wr(tab + i * 0x18u, ne, 8);
-        if (donor_icon) ok = wr(tab + i * 0x18u + 8, &donor_icon, 8) && ok;
-        L("wheel: ui entry %u relabelled for Custom (icon %s) %s", i, donor_icon ? "donor" : "unchanged",
-          ok ? "ok" : "FAILED");
+
+    uint8_t rec[0x18] = {};
+    memcpy(rec, &kCustomHash, 4);
+    memcpy(rec + 4, &g_label, 4);
+    memcpy(rec + 8, &logo, 8);
+    L("wheel: ui table %llx count %u capacity %u", (unsigned long long)tab, cnt, cap);
+    if (cap > cnt && cap < 1024) {
+        // Room in the game's own array: append in place.
+        const uint16_t c1 = cnt + 1;
+        if (wr(tab + cnt * 0x18u, rec, sizeof rec) && wr(g_obj + O_TAB_CNT, &c1, 2))
+            L("wheel: Custom ui record appended (%u, label %08X)", cnt, g_label);
         return;
     }
-    L("wheel: fd094486 ui entry not found");
+    // Full: move the table to our own (larger) copy. The game's array is left allocated.
+    if (!g_tab) g_tab = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x4000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!g_tab || (cnt + 1u) * 0x18u > 0x4000) { L("wheel: ui table copy failed"); return; }
+    if (!rd(tab, g_tab, cnt * 0x18u)) { L("wheel: ui table unreadable"); return; }
+    memcpy(g_tab + cnt * 0x18u, rec, sizeof rec);
+    const uint64_t nt = (uint64_t)(uintptr_t)g_tab;
+    const uint16_t c1 = cnt + 1;
+    bool ok = wr(g_obj + O_TAB, &nt, 8) && wr(g_obj + O_TAB_CNT, &c1, 2);
+    if (ok && cap >= cnt && cap < 1024) { const uint16_t nc = c1; ok = wr(g_obj + O_TAB_CNT + 2, &nc, 2); }
+    L("wheel: ui table moved to %p with a Custom record (label %08X) %s", g_tab, g_label, ok ? "ok" : "FAILED");
 }
 
 bool build_clone(LogFn L, uintptr_t tpl)
@@ -197,6 +205,7 @@ bool build_clone(LogFn L, uintptr_t tpl)
 
 void wheel_set_icon_slot(int slot) { g_icon_slot = slot; }
 void wheel_set_silence(bool on) { g_silence = on; }
+void wheel_set_label(uint32_t label) { g_label = label; }
 
 uintptr_t wheel_clone() { return g_built ? (uintptr_t)g_clone : 0; }
 
@@ -250,10 +259,10 @@ bool wheel_inject(LogFn L)
             return false;
         }
 
-    // PS5 insert: move list[wheel] to the end, put the clone at list[wheel], bump both counts.
+    // Insert at list[wheel] and shift the off-wheel stations up by one (their order is kept).
     const uint64_t clone = (uint64_t)(uintptr_t)g_clone;
     const uint32_t c1 = count + 1, w1 = wheel + 1;
-    bool ok = wr(g_obj + O_LIST + 8ull * count, &list[wheel], 8);
+    bool ok = wr(g_obj + O_LIST + 8ull * (wheel + 1), &list[wheel], 8ull * (count - wheel));
     ok = ok && wr(g_obj + O_COUNT, &c1, 4);
     ok = ok && wr(g_obj + O_LIST + 8ull * wheel, &clone, 8);
     ok = ok && wr(g_obj + O_WHEEL, &w1, 4);

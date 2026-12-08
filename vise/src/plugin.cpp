@@ -21,7 +21,7 @@
 #include "radio_engine.hpp"
 #include "wheel_probe.hpp"
 #include "wheel_inject.hpp"
-#include "name_patch.hpp"
+#include "text_hook.hpp"
 
 #include <vise_game.hpp>
 
@@ -79,7 +79,6 @@ struct Config {
     bool radio_off_mode = false;     // mode=radio_off
     bool wheel_mode = true;          // mode=wheel: Custom station on the radio wheel
     std::string station_name = "Custom";
-    std::string borrowed_name = "Thrillbilly Mud Club Radio";
     bool silence_clone = true;
     int  station_icon = 0;
     bool mute_game_radio = true;
@@ -108,12 +107,9 @@ const char kDefaultIni[] =
     "; mode = hotkey     press the toggle key/button in a vehicle to switch the Custom radio on/off\n"
     "; mode = radio_off  Custom plays whenever the game radio is set to OFF on the radio wheel\n"
     "mode=wheel\n"
-    "; wheel mode: name shown on the radio wheel (empty = keep the borrowed name)\n"
+    "; wheel mode: name shown on the radio wheel\n"
     "station_name=Custom\n"
-    "; the name the wheel shows for Custom before renaming (English game text; change it if your\n"
-    "; game language differs)\n"
-    "borrowed_name=Thrillbilly Mud Club Radio\n"
-    "; 1 = remove the copied station's songs so only your music plays on Custom\n"
+        "; 1 = remove the copied station's songs so only your music plays on Custom\n"
     "silence_clone=1\n"
     "; wheel mode: logo. 0 = default, or 1-22 = use the logo of that station on the wheel\n"
     "; (numbered clockwise in the order the game lists them; see radio.log after a probe)\n"
@@ -296,7 +292,6 @@ Config load_config(const std::wstring& path)
             c.wheel_mode = upper(v) == "WHEEL";
         }
         else if (k == "STATION_NAME") c.station_name = v;
-        else if (k == "BORROWED_NAME") c.borrowed_name = v;
         else if (k == "SILENCE_CLONE") c.silence_clone = atoi(v.c_str()) != 0;
         else if (k == "STATION_ICON") c.station_icon = atoi(v.c_str());
         else if (k == "MUTE_GAME_RADIO") c.mute_game_radio = atoi(v.c_str()) != 0;
@@ -446,8 +441,9 @@ bool g_game_paused = false;            // pause menu (game timer stopped)
 int32_t g_last_game_timer = 0;
 double g_timer_still = 0.0;            // real seconds the game timer has not moved
 int g_wheel_fails = 0;
-bool g_renamed = false;
-double g_rename_timer = -1.0;
+int g_text_state = 0;                  // 0 = hook not installed, 1 = waiting for template, 2 = done
+int g_text_tries = 0;
+constexpr uint32_t kTemplateLabel = 0xFD094486u;   // a real label, only read as a model
 double g_wheel_retry = 0.0;
 bool g_active = false;                 // Custom audio currently playing
 vise::NativeHandle g_muted_veh{};      // vehicle whose radio we silenced
@@ -542,32 +538,42 @@ void VISE_CALL on_tick(void*, double dt)
         for (int32_t i = 0; i < pi.unlocked && i < 128; ++i)
             pi.hashes.push_back(inv.call<uint32_t>(N::AUDIO::GET_RADIO_STATION_NAME, i));
         fm::run_wheel_probe(pi, &logf);
-        if (g_cfg.wheel_mode) fm::name_patch_start(&logf, g_cfg.borrowed_name, g_cfg.station_name);
     }
     if (k_up) { g_engine.change_volume(5); logf("gta6-fm: volume %d", g_engine.volume()); }
     if (k_down) { g_engine.change_volume(-5); logf("gta6-fm: volume %d", g_engine.volume()); }
 
-    // Radio wheel: add Custom once the player is in a vehicle (retries a few times, then gives up).
-    if (g_cfg.wheel_mode && g_wheel_fails < 5) {
+    // Custom's own name: hook the game's text lookup and build a private text object for it.
+    if (g_cfg.wheel_mode && g_text_state == 0) {
+        g_text_state = fm::text_hook_install(&logf, kTemplateLabel) ? 1 : 2;
+        fm::wheel_set_label(kTemplateLabel);   // fallback until our own label works
+    }
+    if (g_text_state == 1) {
+        // Asking the game whether the model label exists makes it look the label up (read only).
+        (void)inv.call<bool>(N::HUD::DOES_TEXT_LABEL_EXIST, kTemplateLabel);
+        if (fm::text_hook_have_template()) {
+            const std::string name = g_cfg.station_name.empty() ? std::string("Custom") : g_cfg.station_name;
+            if (fm::text_hook_build(&logf, name)) {
+                fm::wheel_set_label(fm::kCustomLabel);
+                const bool ok = inv.call<bool>(N::HUD::DOES_TEXT_LABEL_EXIST, fm::kCustomLabel);
+                logf("gta6-fm: Custom text label check: %s", ok ? "exists" : "MISSING");
+            }
+            g_text_state = 2;
+        } else if (++g_text_tries > 600) {
+            logf("gta6-fm: text model never looked up; Custom will show a borrowed name");
+            g_text_state = 2;
+        }
+    }
+
+    // Radio wheel: add Custom once the name is settled (retries a few times, then gives up).
+    if (g_cfg.wheel_mode && g_text_state == 2 && g_wheel_fails < 5) {
         g_wheel_retry -= dt;
         if (g_wheel_retry <= 0.0) {
             g_wheel_retry = 2.0;
             if (!fm::wheel_custom_on_wheel()) {
-                if (fm::wheel_inject(&logf)) {
-                    g_wheel_fails = 0;
-                    if (!g_renamed && g_rename_timer < 0.0) g_rename_timer = 3.0;
-                }
+                if (fm::wheel_inject(&logf)) g_wheel_fails = 0;
                 else if (in_vehicle && ++g_wheel_fails == 5)
                     logf("gta6-fm: wheel injection gave up; the toggle key still works");
             }
-        }
-    }
-
-    if (g_rename_timer >= 0.0) {
-        g_rename_timer -= dt;
-        if (g_rename_timer < 0.0 && !g_renamed && !g_cfg.station_name.empty()) {
-            g_renamed = true;
-            fm::name_patch_start(&logf, g_cfg.borrowed_name, g_cfg.station_name);
         }
     }
 
@@ -582,11 +588,7 @@ void VISE_CALL on_tick(void*, double dt)
                 g_last_station_hash = h;
             }
             selected = h == fm::kCustomHash || g_custom_on;
-            // The wheel has drawn our label by now, so its text is loaded: rename it once.
-            if (h == fm::kCustomHash && !g_renamed && !g_cfg.station_name.empty()) {
-                g_renamed = true;
-                fm::name_patch_start(&logf, g_cfg.borrowed_name, g_cfg.station_name);
-            }
+
         }
     } else if (g_cfg.radio_off_mode) {
         if (in_vehicle) {

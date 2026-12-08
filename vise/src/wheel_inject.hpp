@@ -15,6 +15,8 @@ bool wheel_custom_on_wheel();
 void wheel_set_icon_slot(int slot);
 // Empty the clone's copied track lists so the game plays nothing on Custom (default on).
 void wheel_set_silence(bool on);
+// Text label for Custom's name on the wheel.
+void wheel_set_label(uint32_t label);
 bool wheel_custom_is_current();
 uintptr_t wheel_clone();
 
