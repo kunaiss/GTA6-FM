@@ -44,7 +44,8 @@ game window isn't focused.
 - `mode=hotkey`: no wheel entry. Use the toggle; the car radio is muted while Custom is on.
 - `mode=radio_off`: Custom plays whenever the radio wheel is set to OFF.
 
-Custom pauses when you pause the game, get out of the vehicle, or alt-tab.
+Pause / track buttons only act while Custom is playing, so they don't clash with the game's own
+radio controls. Custom pauses when you pause the game, get out of the vehicle, or alt-tab.
 
 ## How this differs from the PS5 version
 

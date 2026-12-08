@@ -34,6 +34,7 @@ public:
     void next_track();                // local music: next file; stream: next station
     void prev_track();                // local music: previous file (restart if >3 s in); stream: previous station
     void change_volume(int delta);
+    void set_shuffle(bool on) { shuffle_ = on; reshuffle_req_ = true; }
     void heartbeat();                 // called every game tick; audio pauses if ticks stop (game paused)
 
     int          volume() const { return volume_.load(); }
@@ -47,7 +48,8 @@ private:
     LogFn log_ = nullptr;
     std::vector<Station> stations_;
     std::vector<std::wstring> files_;
-    bool shuffle_ = true;
+    std::atomic<bool> shuffle_{true};
+    std::atomic<bool> reshuffle_req_{false};
 
     std::thread thread_;
     std::atomic<bool> quit_{false};

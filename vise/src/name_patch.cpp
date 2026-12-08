@@ -70,6 +70,8 @@ void scan(LogFn L, std::string new_name, bool apply)
     const DWORD t0 = GetTickCount();
     std::vector<Cand> cands;
     size_t hits = 0;
+    unsigned long long scanned = 0, next_report = 1ull << 30;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     std::vector<uint8_t> buf(1 << 20);
 
     SYSTEM_INFO si;
@@ -82,8 +84,17 @@ void scan(LogFn L, std::string new_name, bool apply)
         const size_t rs = mbi.RegionSize;
         const DWORD pr = mbi.Protect & 0xFF;
         const bool readable = pr == PAGE_READONLY || pr == PAGE_READWRITE || pr == PAGE_WRITECOPY;
-        if (mbi.State == MEM_COMMIT && readable && !(mbi.Protect & PAGE_GUARD) && rs <= (1ull << 31) &&
+        // Skip GPU/upload heaps (write-combined or uncached memory is extremely slow to read).
+        const bool slow = (mbi.Protect & (PAGE_WRITECOMBINE | PAGE_NOCACHE)) != 0;
+        if (GetTickCount() - t0 > 60000) { L("name: scan stopped after 60 s"); break; }
+        if (mbi.State == MEM_COMMIT && readable && !slow && !(mbi.Protect & PAGE_GUARD) &&
+            (mbi.Type == MEM_PRIVATE || mbi.Type == MEM_IMAGE) && rs <= (1ull << 31) &&
             (uintptr_t)g_name - rb >= rs) {
+            scanned += rs;
+            if (scanned >= next_report) {
+                L("name:   ... %llu MB scanned", (unsigned long long)(scanned >> 20));
+                next_report += 1ull << 30;
+            }
             for (size_t off = 0; off < rs; off += buf.size()) {
                 const size_t n = rs - off < buf.size() ? rs - off : buf.size();
                 if (!rd(rb + off, buf.data(), n)) break;

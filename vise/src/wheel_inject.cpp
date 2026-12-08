@@ -81,9 +81,10 @@ void hexdump(LogFn L, const char* tag, uintptr_t a, size_t n)
 bool find_object(LogFn L)
 {
     uint8_t* base = find_game_base();
-    if (!base) { L("wheel: game image not found"); return false; }
+    static bool said = false;
+    if (!base) { if (!said) L("wheel: game image not found"); said = true; return false; }
     g_obj = (uintptr_t)rq((uintptr_t)base + kRadioPtrRva);
-    if (!g_obj) { L("wheel: radio object not created yet"); return false; }
+    if (!g_obj) { if (!said) L("wheel: radio object not created yet, waiting"); said = true; return false; }
     return true;
 }
 
@@ -238,6 +239,7 @@ bool wheel_inject(LogFn L)
     ok = ok && wr(g_obj + O_CHANGE, &one, 1);
     if (!ok) { L("wheel: list write failed"); return false; }
     L("wheel: Custom added to the wheel at slot %u (wheel now %u, total %u)", wheel, w1, c1);
+    hexdump(L, "wheel: obj", g_obj + 0x960, 0x40);
     ui_entry(L, w1);
     return true;
 }

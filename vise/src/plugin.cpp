@@ -95,6 +95,8 @@ struct Config {
     WORD pad_next = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_UP;
     WORD pad_prev = XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_DPAD_UP;
     WORD pad_probe = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_BACK;
+    WORD pad_vol_up = 0, pad_vol_down = 0, pad_shuffle = 0;
+    int  key_shuffle = 0;
 };
 
 const char kDefaultIni[] =
@@ -138,7 +140,12 @@ const char kDefaultIni[] =
     "pad_prev_track=RB+LEFT\n"
     "pad_next=RB+UP\n"
     "pad_prev=LB+UP\n"
-    "pad_probe=RB+BACK\n";
+    "pad_probe=RB+BACK\n"
+    "; volume / shuffle on the controller (empty = not bound), e.g. LB+RIGHT\n"
+    "pad_vol_up=\n"
+    "pad_vol_down=\n"
+    "pad_shuffle=\n"
+    "key_shuffle=\n";
 
 std::string trim(std::string s)
 {
@@ -239,6 +246,31 @@ void for_each_line(const std::string& text, F&& fn)
     }
 }
 
+// Appends settings that a newer plugin version knows about but the user's radio.ini lacks,
+// with their default values, so the file never has to be deleted after an update.
+void add_missing_ini_keys(const std::wstring& path)
+{
+    std::string have;
+    if (!read_text(path, have)) return;
+    std::string have_upper = "\n" + upper(have);
+    std::string add;
+    for_each_line(kDefaultIni, [&](const std::string& raw) {
+        const std::string line = trim(raw);
+        if (line.empty() || line[0] == ';') return;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) return;
+        const std::string key = upper(trim(line.substr(0, eq)));
+        if (have_upper.find("\n" + key + "=") == std::string::npos) add += raw + "\n";
+    });
+    if (add.empty()) return;
+    if (FILE* f = _wfopen(path.c_str(), L"ab")) {
+        if (!have.empty() && have.back() != '\n') fputs("\n", f);
+        fputs("; --- added by a GTA6-FM update ---\n", f);
+        fputs(add.c_str(), f);
+        fclose(f);
+    }
+}
+
 Config load_config(const std::wstring& path)
 {
     Config c;
@@ -278,6 +310,10 @@ Config load_config(const std::wstring& path)
         else if (k == "PAD_NEXT_TRACK" || k == "PAD_SKIP") c.pad_next_track = parse_pad(v);
         else if (k == "PAD_PREV_TRACK") c.pad_prev_track = parse_pad(v);
         else if (k == "PAD_PROBE") c.pad_probe = parse_pad(v);
+        else if (k == "PAD_VOL_UP") c.pad_vol_up = parse_pad(v);
+        else if (k == "PAD_VOL_DOWN") c.pad_vol_down = parse_pad(v);
+        else if (k == "PAD_SHUFFLE") c.pad_shuffle = parse_pad(v);
+        else if (k == "KEY_SHUFFLE") c.key_shuffle = parse_key(v);
     });
     return c;
 }
@@ -467,8 +503,14 @@ void VISE_CALL on_tick(void*, double dt)
     const bool k_ntrack = g_keys.pressed(g_cfg.key_next_track, focused) || pad_combo(g_cfg.pad_next_track);
     const bool k_ptrack = g_keys.pressed(g_cfg.key_prev_track, focused) || pad_combo(g_cfg.pad_prev_track);
     const bool k_probe = g_keys.pressed(g_cfg.key_probe, focused) || pad_combo(g_cfg.pad_probe);
-    const bool k_up = g_keys.pressed(g_cfg.key_vol_up, focused);
-    const bool k_down = g_keys.pressed(g_cfg.key_vol_down, focused);
+    const bool k_up = g_keys.pressed(g_cfg.key_vol_up, focused) || pad_combo(g_cfg.pad_vol_up);
+    const bool k_down = g_keys.pressed(g_cfg.key_vol_down, focused) || pad_combo(g_cfg.pad_vol_down);
+    const bool k_shuffle = g_keys.pressed(g_cfg.key_shuffle, focused) || pad_combo(g_cfg.pad_shuffle);
+    if (k_shuffle) {
+        g_cfg.shuffle = !g_cfg.shuffle;
+        g_engine.set_shuffle(g_cfg.shuffle);
+        logf("gta6-fm: shuffle %s", g_cfg.shuffle ? "on" : "off");
+    }
 
     if (k_toggle && !g_cfg.radio_off_mode) {
         g_custom_on = !g_custom_on;
@@ -477,9 +519,10 @@ void VISE_CALL on_tick(void*, double dt)
     }
     if (k_next) { g_engine.next_station(); announce(); }
     if (k_prev) { g_engine.prev_station(); announce(); }
-    if (k_pause) { g_user_paused = !g_user_paused; logf("gta6-fm: %s", g_user_paused ? "paused" : "playing"); }
-    if (k_ntrack) { g_engine.next_track(); logf("gta6-fm: next track"); }
-    if (k_ptrack) { g_engine.prev_track(); logf("gta6-fm: previous track"); }
+    const bool custom_selected_prev = g_active || g_user_paused;
+    if (k_pause && custom_selected_prev) { g_user_paused = !g_user_paused; logf("gta6-fm: %s", g_user_paused ? "paused" : "playing"); }
+    if (k_ntrack && custom_selected_prev) { g_engine.next_track(); logf("gta6-fm: next track"); }
+    if (k_ptrack && custom_selected_prev) { g_engine.prev_track(); logf("gta6-fm: previous track"); }
     if (k_probe) {
         fm::ProbeInput pi;
         pi.cur_hash = inv.call<uint32_t>(N::AUDIO::_GET_PLAYER_RADIO_STATION_HASH);
@@ -495,7 +538,7 @@ void VISE_CALL on_tick(void*, double dt)
     if (k_down) { g_engine.change_volume(-5); logf("gta6-fm: volume %d", g_engine.volume()); }
 
     // Radio wheel: add Custom once the player is in a vehicle (retries a few times, then gives up).
-    if (g_cfg.wheel_mode && in_vehicle && g_wheel_fails < 5) {
+    if (g_cfg.wheel_mode && g_wheel_fails < 5) {
         g_wheel_retry -= dt;
         if (g_wheel_retry <= 0.0) {
             g_wheel_retry = 2.0;
@@ -504,7 +547,8 @@ void VISE_CALL on_tick(void*, double dt)
                     g_wheel_fails = 0;
                     if (!g_renamed && g_rename_timer < 0.0) g_rename_timer = 3.0;
                 }
-                else if (++g_wheel_fails == 5) logf("gta6-fm: wheel injection gave up; the toggle key still works");
+                else if (in_vehicle && ++g_wheel_fails == 5)
+                    logf("gta6-fm: wheel injection gave up; the toggle key still works");
             }
         }
     }
@@ -598,6 +642,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     CreateDirectoryW(dir.c_str(), nullptr);
     CreateDirectoryW((dir + L"\\music").c_str(), nullptr);
     write_text_if_missing(dir + L"\\radio.ini", kDefaultIni);
+    add_missing_ini_keys(dir + L"\\radio.ini");
     write_text_if_missing(dir + L"\\stations.txt", kDefaultStations);
     g_log_file = _wfopen((dir + L"\\radio.log").c_str(), L"w");
 

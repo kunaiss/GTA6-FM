@@ -579,6 +579,7 @@ void RadioEngine::worker()
 
         const int gen = station_gen_.load();
         const int st = station_.load();
+        if (reshuffle_req_.exchange(false)) reshuffle();
         if (!src || gen != src_gen || st != src_station) {
             const bool user_change = src && (gen != src_gen || st != src_station);
             src.reset();
