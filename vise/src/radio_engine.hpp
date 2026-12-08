@@ -31,7 +31,8 @@ public:
     void set_playing(bool playing);   // false = paused (device paused, stream dropped after a while)
     void next_station();
     void prev_station();
-    void skip_track();                // local music: next file; stream: reconnect
+    void next_track();                // local music: next file; stream: next station
+    void prev_track();                // local music: previous file (restart if >3 s in); stream: previous station
     void change_volume(int delta);
 
     int          volume() const { return volume_.load(); }
@@ -53,6 +54,8 @@ private:
     std::atomic<int>  volume_{35};
     std::atomic<int>  station_{0};
     std::atomic<int>  station_gen_{0};   // bumped on station change / skip
+    std::atomic<int>  track_cmd_{0};     // 0 = next file, 2 = previous file
+    bool is_stream(int i) const { return i >= 0 && i < (int)stations_.size() && !stations_[i].url.empty(); }
 };
 
 } // namespace fm

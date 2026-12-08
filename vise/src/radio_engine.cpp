@@ -513,7 +513,19 @@ void RadioEngine::prev_station()
     station_gen_++;
 }
 
-void RadioEngine::skip_track() { station_gen_++; }
+void RadioEngine::next_track()
+{
+    if (is_stream(station_.load())) { next_station(); return; }
+    track_cmd_ = 0;
+    station_gen_++;
+}
+
+void RadioEngine::prev_track()
+{
+    if (is_stream(station_.load())) { prev_station(); return; }
+    track_cmd_ = 2;
+    station_gen_++;
+}
 
 void RadioEngine::change_volume(int d) { volume_ = std::clamp(volume_.load() + d, 0, 100); }
 
@@ -529,10 +541,13 @@ void RadioEngine::worker()
     std::unique_ptr<Source> src;
     int src_gen = -1;
     int src_station = -1;
+    unsigned cur_rate_ = 0;
 
     std::mt19937 rng((unsigned)GetTickCount64());
     std::vector<size_t> order;
     size_t order_pos = 0;
+    size_t cur_pos = 0;          // order index of the file now playing
+    uint64_t played = 0;         // frames of the current file sent to the device
     auto reshuffle = [&] {
         order.resize(files_.size());
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -568,9 +583,15 @@ void RadioEngine::worker()
             if (user_change) out.flush();
             const Station& s = stations_[st];
             if (s.url.empty()) {
+                // "Previous": restart the current file if it has played > 3 s, else step back one.
+                if (track_cmd_.exchange(0) == 2 && st == src_station) {
+                    const bool restart = cur_rate_ && played > (uint64_t)cur_rate_ * 3;
+                    order_pos = restart ? cur_pos : (cur_pos > 0 ? cur_pos - 1 : 0);
+                }
                 // Local music: next file in the play order; skip unreadable files.
                 for (size_t tries = 0; tries < files_.size() && !src; ++tries) {
                     if (order_pos >= order.size()) reshuffle();
+                    cur_pos = order_pos;
                     const std::wstring& f = files_[order[order_pos++]];
                     src = open_file(f);
                     if (!src) log_("gta6-fm: skipped unreadable file %s", narrow(f).c_str());
@@ -589,6 +610,8 @@ void RadioEngine::worker()
                 continue;
             }
             fail_streak = 0;
+            played = 0;
+            cur_rate_ = src->rate;
             log_("gta6-fm: [%s] %s", narrow(s.name).c_str(), src->title.c_str());
             src->title_changed = false;
             if (!out.matches(src->channels, src->rate) && !out.open(src->channels, src->rate)) {
@@ -614,7 +637,7 @@ void RadioEngine::worker()
             src->title_changed = false;
             log_("gta6-fm: [%s] %s", narrow(stations_[src_station].name).c_str(), src->title.c_str());
         }
-        if (got > 0) out.submit(got, volume_.load());
+        if (got > 0) { out.submit(got, volume_.load()); played += got; }
         if (got < frames && station_gen_.load() == src_gen) {
             // Track finished (local) or stream dropped: open the next one.
             if (!stations_[src_station].url.empty()) {

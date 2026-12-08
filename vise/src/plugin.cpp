@@ -19,6 +19,7 @@
 //   radio.log     this plugin's log (also mirrored into vise.log)
 
 #include "radio_engine.hpp"
+#include "wheel_probe.hpp"
 
 #include <vise_game.hpp>
 
@@ -79,12 +80,16 @@ struct Config {
     int  volume = 35;
     int  start_station = 0;
     bool pause_unfocused = true;
-    int  key_toggle = VK_F8, key_next = VK_NEXT, key_prev = VK_PRIOR, key_skip = VK_END;
+    int  key_toggle = VK_F8, key_pause = VK_PAUSE, key_next = VK_NEXT, key_prev = VK_PRIOR;
+    int  key_next_track = VK_END, key_prev_track = VK_HOME, key_probe = VK_F7;
     int  key_vol_up = VK_OEM_6, key_vol_down = VK_OEM_4;
     WORD pad_toggle = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_DOWN;
-    WORD pad_next = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_RIGHT;
-    WORD pad_prev = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_UP;
-    WORD pad_skip = 0;
+    WORD pad_pause = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_B;
+    WORD pad_next_track = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_RIGHT;
+    WORD pad_prev_track = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_LEFT;
+    WORD pad_next = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_UP;
+    WORD pad_prev = XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_DPAD_UP;
+    WORD pad_probe = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_BACK;
 };
 
 const char kDefaultIni[] =
@@ -101,21 +106,28 @@ const char kDefaultIni[] =
     "start_station=0\n"
     "pause_when_unfocused=1\n"
     ";\n"
-    "; Keyboard: F1-F12, PGUP, PGDN, HOME, END, INSERT, DELETE, NUMPLUS, NUMMINUS, a letter/digit,\n"
-    "; [ ] - = , or a hex virtual-key code like 0x77. Leave empty to disable.\n"
+    "; Keyboard: F1-F12, PGUP, PGDN, HOME, END, INSERT, DELETE, PAUSE, NUMPLUS, NUMMINUS,\n"
+    "; a letter/digit, [ ] - = , or a hex virtual-key code like 0x77. Leave empty to disable.\n"
+    "; next/prev track on an internet station switches station instead.\n"
     "key_toggle=F8\n"
+    "key_pause=PAUSE\n"
+    "key_next_track=END\n"
+    "key_prev_track=HOME\n"
     "key_next=PGDN\n"
     "key_prev=PGUP\n"
-    "key_skip=END\n"
     "key_vol_up=]\n"
     "key_vol_down=[\n"
+    "; radio wheel probe (read-only, writes results to radio.log)\n"
+    "key_probe=F7\n"
     ";\n"
     "; Controller (XInput): RB LB A B X Y UP DOWN LEFT RIGHT BACK START LS RS joined with +\n"
-    "; (RB+LEFT is left free because it opens the VISE menu by default.)\n"
     "pad_toggle=RB+DOWN\n"
-    "pad_next=RB+RIGHT\n"
-    "pad_prev=RB+UP\n"
-    "pad_skip=\n";
+    "pad_pause=RB+B\n"
+    "pad_next_track=RB+RIGHT\n"
+    "pad_prev_track=RB+LEFT\n"
+    "pad_next=RB+UP\n"
+    "pad_prev=LB+UP\n"
+    "pad_probe=RB+BACK\n";
 
 std::string trim(std::string s)
 {
@@ -145,7 +157,7 @@ int parse_key(std::string v)
     }
     struct { const char* n; int vk; } names[] = {
         {"PGUP", VK_PRIOR}, {"PAGEUP", VK_PRIOR}, {"PGDN", VK_NEXT}, {"PAGEDOWN", VK_NEXT},
-        {"HOME", VK_HOME}, {"END", VK_END}, {"INSERT", VK_INSERT}, {"DELETE", VK_DELETE},
+        {"HOME", VK_HOME}, {"END", VK_END}, {"PAUSE", VK_PAUSE}, {"INSERT", VK_INSERT}, {"DELETE", VK_DELETE},
         {"NUMPLUS", VK_ADD}, {"NUMMINUS", VK_SUBTRACT}, {"[", VK_OEM_4}, {"]", VK_OEM_6},
         {"-", VK_OEM_MINUS}, {"=", VK_OEM_PLUS}, {",", VK_OEM_COMMA}, {".", VK_OEM_PERIOD},
     };
@@ -237,13 +249,19 @@ Config load_config(const std::wstring& path)
         else if (k == "KEY_TOGGLE") c.key_toggle = parse_key(v);
         else if (k == "KEY_NEXT") c.key_next = parse_key(v);
         else if (k == "KEY_PREV") c.key_prev = parse_key(v);
-        else if (k == "KEY_SKIP") c.key_skip = parse_key(v);
+        else if (k == "KEY_PAUSE") c.key_pause = parse_key(v);
+        else if (k == "KEY_NEXT_TRACK" || k == "KEY_SKIP") c.key_next_track = parse_key(v);
+        else if (k == "KEY_PREV_TRACK") c.key_prev_track = parse_key(v);
+        else if (k == "KEY_PROBE") c.key_probe = parse_key(v);
         else if (k == "KEY_VOL_UP") c.key_vol_up = parse_key(v);
         else if (k == "KEY_VOL_DOWN") c.key_vol_down = parse_key(v);
         else if (k == "PAD_TOGGLE") c.pad_toggle = parse_pad(v);
         else if (k == "PAD_NEXT") c.pad_next = parse_pad(v);
         else if (k == "PAD_PREV") c.pad_prev = parse_pad(v);
-        else if (k == "PAD_SKIP") c.pad_skip = parse_pad(v);
+        else if (k == "PAD_PAUSE") c.pad_pause = parse_pad(v);
+        else if (k == "PAD_NEXT_TRACK" || k == "PAD_SKIP") c.pad_next_track = parse_pad(v);
+        else if (k == "PAD_PREV_TRACK") c.pad_prev_track = parse_pad(v);
+        else if (k == "PAD_PROBE") c.pad_probe = parse_pad(v);
     });
     return c;
 }
@@ -361,6 +379,7 @@ bool g_tick_registered = false;
 EdgeKeys g_keys;
 
 bool g_custom_on = false;              // hotkey mode toggle
+bool g_user_paused = false;            // pause/play button
 bool g_active = false;                 // Custom audio currently playing
 vise::NativeHandle g_muted_veh{};      // vehicle whose radio we silenced
 double g_mute_timer = 0.0;
@@ -407,7 +426,10 @@ void VISE_CALL on_tick(void*, double dt)
     const bool k_toggle = g_keys.pressed(g_cfg.key_toggle, focused) || pad_combo(g_cfg.pad_toggle);
     const bool k_next = g_keys.pressed(g_cfg.key_next, focused) || pad_combo(g_cfg.pad_next);
     const bool k_prev = g_keys.pressed(g_cfg.key_prev, focused) || pad_combo(g_cfg.pad_prev);
-    const bool k_skip = g_keys.pressed(g_cfg.key_skip, focused) || pad_combo(g_cfg.pad_skip);
+    const bool k_pause = g_keys.pressed(g_cfg.key_pause, focused) || pad_combo(g_cfg.pad_pause);
+    const bool k_ntrack = g_keys.pressed(g_cfg.key_next_track, focused) || pad_combo(g_cfg.pad_next_track);
+    const bool k_ptrack = g_keys.pressed(g_cfg.key_prev_track, focused) || pad_combo(g_cfg.pad_prev_track);
+    const bool k_probe = g_keys.pressed(g_cfg.key_probe, focused) || pad_combo(g_cfg.pad_probe);
     const bool k_up = g_keys.pressed(g_cfg.key_vol_up, focused);
     const bool k_down = g_keys.pressed(g_cfg.key_vol_down, focused);
 
@@ -418,7 +440,19 @@ void VISE_CALL on_tick(void*, double dt)
     }
     if (k_next) { g_engine.next_station(); announce(); }
     if (k_prev) { g_engine.prev_station(); announce(); }
-    if (k_skip) { g_engine.skip_track(); logf("gta6-fm: skip"); }
+    if (k_pause) { g_user_paused = !g_user_paused; logf("gta6-fm: %s", g_user_paused ? "paused" : "playing"); }
+    if (k_ntrack) { g_engine.next_track(); logf("gta6-fm: next track"); }
+    if (k_ptrack) { g_engine.prev_track(); logf("gta6-fm: previous track"); }
+    if (k_probe) {
+        fm::ProbeInput pi;
+        pi.cur_hash = inv.call<uint32_t>(N::AUDIO::_GET_PLAYER_RADIO_STATION_HASH);
+        pi.cur_index = inv.call<int32_t>(N::AUDIO::GET_PLAYER_RADIO_STATION_INDEX);
+        pi.radio_on = inv.call<bool>(N::AUDIO::_GET_LOCAL_PLAYER_RADIO_IS_ON);
+        pi.unlocked = inv.call<int32_t>(N::AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS);
+        for (int32_t i = 0; i < pi.unlocked && i < 128; ++i)
+            pi.hashes.push_back(inv.call<uint32_t>(N::AUDIO::GET_RADIO_STATION_NAME, i));
+        fm::run_wheel_probe(pi, &logf);
+    }
     if (k_up) { g_engine.change_volume(5); logf("gta6-fm: volume %d", g_engine.volume()); }
     if (k_down) { g_engine.change_volume(-5); logf("gta6-fm: volume %d", g_engine.volume()); }
 
@@ -437,7 +471,7 @@ void VISE_CALL on_tick(void*, double dt)
         selected = g_custom_on;
     }
 
-    const bool active = selected && in_vehicle && (focused || !g_cfg.pause_unfocused);
+    const bool active = selected && in_vehicle && !g_user_paused && (focused || !g_cfg.pause_unfocused);
     if (active != g_active) {
         g_active = active;
         g_engine.set_playing(active);
@@ -528,6 +562,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         logf("gta6-fm: ready. %s", g_cfg.radio_off_mode
                                       ? "Set the radio wheel to OFF in a vehicle to hear Custom."
                                       : "In a vehicle press the toggle key (default F8 / RB+D-Pad Down).");
+        logf("gta6-fm: radio wheel probe: in a vehicle with the radio on a station, press F7 / RB+Back");
     }
     flush_log_to_host();
     return VISE_OK;

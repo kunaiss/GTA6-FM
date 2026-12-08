@@ -20,10 +20,15 @@ It plays internet radio (MP3 streams over http or https) or your own music
 | Action | Keyboard | Controller |
 | :--- | :--- | :--- |
 | Custom radio on / off | F8 | RB + D-Pad Down |
-| Next station | Page Down | RB + D-Pad Right |
-| Previous station | Page Up | RB + D-Pad Up |
-| Next track / reconnect | End | (unset) |
+| Pause / play | Pause | RB + B |
+| Next track | End | RB + D-Pad Right |
+| Previous track (restarts the song if >3 s in) | Home | RB + D-Pad Left |
+| Next station | Page Down | RB + D-Pad Up |
+| Previous station | Page Up | LB + D-Pad Up |
 | Volume up / down | `]` / `[` | |
+| Radio wheel probe (writes to radio.log) | F7 | RB + Back |
+
+On an internet station, next/previous track switches station instead.
 
 The music plays only while you're in a vehicle. It pauses when you get out or when the
 game window isn't focused.
