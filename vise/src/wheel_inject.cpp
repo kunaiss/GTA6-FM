@@ -43,6 +43,7 @@ constexpr uint32_t ICON_DONOR = 0x914C61B6u;
 uintptr_t g_obj = 0;
 uint8_t* g_clone = nullptr;   // 0x1000 bytes: station at +0, asset at +0x700
 bool g_built = false;
+int g_icon_slot = 0;
 
 bool rd(uintptr_t a, void* out, size_t n)
 {
@@ -100,13 +101,25 @@ void ui_entry(LogFn L, uint32_t wheel)
             return;
         }
     uint64_t donor_icon = 0;
-    for (uint16_t i = 0; i < cnt; ++i)
-        if (rd32(tab + i * 0x18u) == ICON_DONOR) { donor_icon = rq(tab + i * 0x18u + 8); break; }
-    for (uint32_t i = 0; i < wheel && donor_icon; ++i)
-        if (station_hash((uintptr_t)rq(g_obj + O_LIST + 8ull * i)) == ICON_DONOR) donor_icon = 0;
+    if (g_icon_slot > 0 && (uint32_t)g_icon_slot < wheel) {
+        // Logo of a chosen wheel station.
+        const uint32_t want = station_hash((uintptr_t)rq(g_obj + O_LIST + 8ull * (g_icon_slot - 1)));
+        for (uint16_t i = 0; i < cnt && want; ++i)
+            if (rd32(tab + i * 0x18u) == want) { donor_icon = rq(tab + i * 0x18u + 8); break; }
+        L("wheel: using the logo of wheel station %d (%08X)%s", g_icon_slot, want, donor_icon ? "" : " - not found");
+    } else {
+        for (uint16_t i = 0; i < cnt; ++i)
+            if (rd32(tab + i * 0x18u) == ICON_DONOR) { donor_icon = rq(tab + i * 0x18u + 8); break; }
+        for (uint32_t i = 0; i < wheel && donor_icon; ++i)
+            if (station_hash((uintptr_t)rq(g_obj + O_LIST + 8ull * i)) == ICON_DONOR) donor_icon = 0;
+    }
 
     for (uint16_t i = 0; i < cnt; ++i)
-        if (rd32(tab + i * 0x18u) == kCustomHash) { L("wheel: ui entry already present (%u)", i); return; }
+        if (rd32(tab + i * 0x18u) == kCustomHash) {
+            if (donor_icon) wr(tab + i * 0x18u + 8, &donor_icon, 8);
+            L("wheel: ui entry already present (%u), logo refreshed", i);
+            return;
+        }
     for (uint16_t i = 0; i < cnt; ++i) {
         if (rd32(tab + i * 0x18u) != UI_SLOT) continue;
         const uint32_t ne[2] = {kCustomHash, UI_SLOT};
@@ -159,6 +172,8 @@ bool build_clone(LogFn L, uintptr_t tpl)
 }
 
 } // namespace
+
+void wheel_set_icon_slot(int slot) { g_icon_slot = slot; }
 
 uintptr_t wheel_clone() { return g_built ? (uintptr_t)g_clone : 0; }
 

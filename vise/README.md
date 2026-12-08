@@ -38,6 +38,9 @@ game window isn't focused.
 - `mode=wheel` (default): adds a **Custom** station to the radio wheel the first time you get
   in a vehicle. Pick it on the wheel to hear your music; pick any other station to go back.
   The toggle key/button still works too. If the injection fails 5 times, the plugin falls back to the toggle.
+  - `station_name=` sets the name on the wheel (applied a few seconds after the station is added;
+    reopen the wheel to see it).
+  - `station_icon=` picks a logo: `0` = default, `1`-`22` = copy the logo of that wheel station.
 - `mode=hotkey`: no wheel entry. Use the toggle; the car radio is muted while Custom is on.
 - `mode=radio_off`: Custom plays whenever the radio wheel is set to OFF.
 

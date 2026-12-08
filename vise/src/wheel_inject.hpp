@@ -11,6 +11,8 @@ inline constexpr uint32_t kCustomHash = 0xF60CF1EAu;   // joaat("VIP_RADIO_CUSTO
 // Adds the Custom station to the radio wheel (no-op if it is already there). Logs every step.
 bool wheel_inject(LogFn log);
 bool wheel_custom_on_wheel();
+// 0 = default donor logo, N = use the logo of wheel station N (1-based). Applies on next inject.
+void wheel_set_icon_slot(int slot);
 bool wheel_custom_is_current();
 uintptr_t wheel_clone();
 

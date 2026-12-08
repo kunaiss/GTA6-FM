@@ -21,6 +21,7 @@
 #include "radio_engine.hpp"
 #include "wheel_probe.hpp"
 #include "wheel_inject.hpp"
+#include "name_patch.hpp"
 
 #include <vise_game.hpp>
 
@@ -77,6 +78,8 @@ void flush_log_to_host()
 struct Config {
     bool radio_off_mode = false;     // mode=radio_off
     bool wheel_mode = true;          // mode=wheel: Custom station on the radio wheel
+    std::string station_name = "Custom";
+    int  station_icon = 0;
     bool mute_game_radio = true;
     bool shuffle = true;
     int  volume = 35;
@@ -101,6 +104,11 @@ const char kDefaultIni[] =
     "; mode = hotkey     press the toggle key/button in a vehicle to switch the Custom radio on/off\n"
     "; mode = radio_off  Custom plays whenever the game radio is set to OFF on the radio wheel\n"
     "mode=wheel\n"
+    "; wheel mode: name shown on the radio wheel (empty = keep the borrowed name)\n"
+    "station_name=Custom\n"
+    "; wheel mode: logo. 0 = default, or 1-22 = use the logo of that station on the wheel\n"
+    "; (numbered clockwise in the order the game lists them; see radio.log after a probe)\n"
+    "station_icon=0\n"
     "; silence the car's own radio while Custom is on\n"
     "mute_game_radio=1\n"
     "shuffle=1\n"
@@ -247,6 +255,8 @@ Config load_config(const std::wstring& path)
             c.radio_off_mode = upper(v) == "RADIO_OFF";
             c.wheel_mode = upper(v) == "WHEEL";
         }
+        else if (k == "STATION_NAME") c.station_name = v;
+        else if (k == "STATION_ICON") c.station_icon = atoi(v.c_str());
         else if (k == "MUTE_GAME_RADIO") c.mute_game_radio = atoi(v.c_str()) != 0;
         else if (k == "SHUFFLE") c.shuffle = atoi(v.c_str()) != 0;
         else if (k == "VOLUME") c.volume = atoi(v.c_str());
@@ -390,6 +400,8 @@ bool g_game_paused = false;            // pause menu (game timer stopped)
 int32_t g_last_game_timer = 0;
 double g_timer_still = 0.0;            // real seconds the game timer has not moved
 int g_wheel_fails = 0;
+bool g_renamed = false;
+double g_rename_timer = -1.0;
 double g_wheel_retry = 0.0;
 bool g_active = false;                 // Custom audio currently playing
 vise::NativeHandle g_muted_veh{};      // vehicle whose radio we silenced
@@ -477,6 +489,7 @@ void VISE_CALL on_tick(void*, double dt)
         for (int32_t i = 0; i < pi.unlocked && i < 128; ++i)
             pi.hashes.push_back(inv.call<uint32_t>(N::AUDIO::GET_RADIO_STATION_NAME, i));
         fm::run_wheel_probe(pi, &logf);
+        fm::name_patch_start(&logf, g_cfg.wheel_mode ? g_cfg.station_name : std::string());
     }
     if (k_up) { g_engine.change_volume(5); logf("gta6-fm: volume %d", g_engine.volume()); }
     if (k_down) { g_engine.change_volume(-5); logf("gta6-fm: volume %d", g_engine.volume()); }
@@ -487,9 +500,20 @@ void VISE_CALL on_tick(void*, double dt)
         if (g_wheel_retry <= 0.0) {
             g_wheel_retry = 2.0;
             if (!fm::wheel_custom_on_wheel()) {
-                if (fm::wheel_inject(&logf)) g_wheel_fails = 0;
+                if (fm::wheel_inject(&logf)) {
+                    g_wheel_fails = 0;
+                    if (!g_renamed && g_rename_timer < 0.0) g_rename_timer = 3.0;
+                }
                 else if (++g_wheel_fails == 5) logf("gta6-fm: wheel injection gave up; the toggle key still works");
             }
+        }
+    }
+
+    if (g_rename_timer >= 0.0) {
+        g_rename_timer -= dt;
+        if (g_rename_timer < 0.0 && !g_renamed && !g_cfg.station_name.empty()) {
+            g_renamed = true;
+            fm::name_patch_start(&logf, g_cfg.station_name);
         }
     }
 
@@ -504,6 +528,11 @@ void VISE_CALL on_tick(void*, double dt)
                 g_last_station_hash = h;
             }
             selected = h == fm::kCustomHash || g_custom_on;
+            // The wheel has drawn our label by now, so its text is loaded: rename it once.
+            if (h == fm::kCustomHash && !g_renamed && !g_cfg.station_name.empty()) {
+                g_renamed = true;
+                fm::name_patch_start(&logf, g_cfg.station_name);
+            }
         }
     } else if (g_cfg.radio_off_mode) {
         if (in_vehicle) {
@@ -573,6 +602,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     g_log_file = _wfopen((dir + L"\\radio.log").c_str(), L"w");
 
     g_cfg = load_config(dir + L"\\radio.ini");
+    fm::wheel_set_icon_slot(g_cfg.station_icon);
 
     std::vector<std::wstring> files;
     scan_music(dir + L"\\music", files);
