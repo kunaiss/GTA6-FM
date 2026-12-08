@@ -17,5 +17,7 @@ bool text_hook_have_template();
 // Builds Custom's text object once a template has been seen. Returns true when Custom has a name.
 bool text_hook_build(LogFn log, const std::string& name);
 bool text_hook_ready();
+// Stop answering Custom's label (falls back to the game's normal lookup).
+void text_hook_disable();
 
 } // namespace fm

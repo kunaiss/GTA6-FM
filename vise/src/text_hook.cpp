@@ -118,6 +118,7 @@ bool text_hook_install(LogFn L, uint32_t template_label)
 
 bool text_hook_have_template() { return g_template.load() != nullptr; }
 bool text_hook_ready() { return g_fake.load() != nullptr; }
+void text_hook_disable() { g_fake = nullptr; }
 
 bool text_hook_build(LogFn L, const std::string& name)
 {
@@ -130,21 +131,23 @@ bool text_hook_build(LogFn L, const std::string& name)
         L("text: template +%02X: %016llx %016llx", off, *reinterpret_cast<unsigned long long*>(obj + off),
           *reinterpret_cast<unsigned long long*>(obj + off + 8));
     }
-    // Find the field that points at the label's text.
-    int field = -1, kind = 0;
-    char preview[96] = {};
-    for (int off = 0; off < 0x40 && field < 0; off += 8) {
-        const uint64_t q = *reinterpret_cast<uint64_t*>(obj + off);
-        const int k = text_kind((uintptr_t)q, preview, sizeof preview);
-        if (k) { field = off; kind = k; }
+    // Text objects are { vtable (in the game image), const char* text }: on 1.0.2.1 the text is at +8.
+    const uintptr_t base = (uintptr_t)find_game_base();
+    const uint64_t vt = *reinterpret_cast<uint64_t*>(obj);
+    if (!base || vt < base || vt >= base + 0x10000000ull) {
+        L("text: template object has no vtable at +0 (%llx); using fallback name", (unsigned long long)vt);
+        return false;
     }
-    if (field < 0) { L("text: no string pointer in the template object; using fallback name"); return false; }
+    const int field = 8;
+    char preview[96] = {};
+    const int kind = text_kind((uintptr_t)*reinterpret_cast<uint64_t*>(obj + field), preview, sizeof preview);
+    if (!kind) { L("text: template +8 is not text; using fallback name"); return false; }
     L("text: template text at +%02X (%s): \"%s\"", field, kind == 1 ? "UTF-8" : "UTF-16", preview);
 
     uint8_t* fake = g_mem;
     uint8_t* str = g_mem + 0x400;
     memset(g_mem, 0, 0x1000);
-    memcpy(fake, obj, sizeof obj);
+    memcpy(fake, obj, 0x10);   // vtable + text pointer only
     if (kind == 1) {
         strncpy(reinterpret_cast<char*>(str), name.c_str(), 0x3FF);
     } else {

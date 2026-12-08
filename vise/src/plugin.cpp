@@ -80,6 +80,7 @@ struct Config {
     bool wheel_mode = true;          // mode=wheel: Custom station on the radio wheel
     std::string station_name = "Custom";
     bool silence_clone = true;
+    bool custom_text = true;
     int  station_icon = 0;
     bool mute_game_radio = true;
     bool shuffle = true;
@@ -111,6 +112,8 @@ const char kDefaultIni[] =
     "station_name=Custom\n"
         "; 1 = remove the copied station's songs so only your music plays on Custom\n"
     "silence_clone=1\n"
+    "; 1 = give Custom its own name via a text hook (0 = safe mode, borrows a hidden station's name)\n"
+    "custom_text=1\n"
     "; wheel mode: logo. 0 = default, or 1-22 = use the logo of that station on the wheel\n"
     "; (numbered clockwise in the order the game lists them; see radio.log after a probe)\n"
     "station_icon=0\n"
@@ -292,6 +295,7 @@ Config load_config(const std::wstring& path)
             c.wheel_mode = upper(v) == "WHEEL";
         }
         else if (k == "STATION_NAME") c.station_name = v;
+        else if (k == "CUSTOM_TEXT") c.custom_text = atoi(v.c_str()) != 0;
         else if (k == "SILENCE_CLONE") c.silence_clone = atoi(v.c_str()) != 0;
         else if (k == "STATION_ICON") c.station_icon = atoi(v.c_str());
         else if (k == "MUTE_GAME_RADIO") c.mute_game_radio = atoi(v.c_str()) != 0;
@@ -543,6 +547,11 @@ void VISE_CALL on_tick(void*, double dt)
     if (k_down) { g_engine.change_volume(-5); logf("gta6-fm: volume %d", g_engine.volume()); }
 
     // Custom's own name: hook the game's text lookup and build a private text object for it.
+    if (g_cfg.wheel_mode && g_text_state == 0 && !g_cfg.custom_text) {
+        g_text_state = 2;
+        fm::wheel_set_label(kTemplateLabel);
+        logf("gta6-fm: custom_text=0, Custom uses a borrowed name");
+    }
     if (g_cfg.wheel_mode && g_text_state == 0) {
         g_text_state = fm::text_hook_install(&logf, kTemplateLabel) ? 1 : 2;
         fm::wheel_set_label(kTemplateLabel);   // fallback until our own label works
@@ -553,9 +562,11 @@ void VISE_CALL on_tick(void*, double dt)
         if (fm::text_hook_have_template()) {
             const std::string name = g_cfg.station_name.empty() ? std::string("Custom") : g_cfg.station_name;
             if (fm::text_hook_build(&logf, name)) {
-                fm::wheel_set_label(fm::kCustomLabel);
+                // Ask the game itself whether Custom's label now resolves; only use it if it does.
                 const bool ok = inv.call<bool>(N::HUD::DOES_TEXT_LABEL_EXIST, fm::kCustomLabel);
-                logf("gta6-fm: Custom text label check: %s", ok ? "exists" : "MISSING");
+                logf("gta6-fm: Custom text label check: %s", ok ? "exists" : "MISSING, hook turned off");
+                if (ok) fm::wheel_set_label(fm::kCustomLabel);
+                else fm::text_hook_disable();
             }
             g_text_state = 2;
         } else if (++g_text_tries > 600) {
