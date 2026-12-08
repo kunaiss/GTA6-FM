@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include <winhttp.h>
+#include <objbase.h>
 
 #include <algorithm>
 #include <chrono>
