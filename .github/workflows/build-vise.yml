@@ -9,6 +9,9 @@ on:
       - "stations.txt"
       - ".github/workflows/build-vise.yml"
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -48,3 +51,16 @@ jobs:
           name: gta6-fm-vise
           path: package/
           if-no-files-found: error
+
+      # Also publish the plugin to the vise-build branch so it can be fetched with plain git.
+      - name: Publish to vise-build branch
+        shell: bash
+        run: |
+          mkdir pub
+          cp package/plugins/gta6-fm.asi pub/
+          cd pub
+          git init -q
+          git checkout -q -b vise-build
+          git add gta6-fm.asi
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "gta6-fm.asi from ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" vise-build
